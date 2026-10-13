@@ -718,6 +718,13 @@ void SCanvas::Initialize(const std::vector<std::any>& Args)
 				Event.CanvasSize = ImVec2((float)Width, (float)Height);
 				SendEvent(Event);
 			}
+
+			// Register the PNG canvas for active canvas commands.
+			FEvent_AppSprite AppSprite_Event(FEventTag::NotificationAddCanvasTag);
+			{
+				AppSprite_Event.Canvas = shared_from_this();
+				SendEvent(AppSprite_Event);
+			}
 		}
 		break;
 	}
@@ -3207,7 +3214,7 @@ void SCanvas::Set_PixelToCanvas(const ImVec2& Position, uint8_t ButtonIndex)
 	// Treat an attribute cell as one XOR target while the pointer moves inside it.
 	if (OptionsFlags[0] == FCanvasOptionsFlags::Attribute && ButtonAttributeOperation[ButtonIndex] == EPixelOperation::Xor)
 	{
-		DrawPosition = ImVec2((int32_t)Position.x & ~7, (int32_t)Position.y & ~7);
+		DrawPosition = ImVec2((float)((int32_t)Position.x & ~7), (float)((int32_t)Position.y & ~7));
 	}
 
 	// Check whether this pixel already received the same button color.

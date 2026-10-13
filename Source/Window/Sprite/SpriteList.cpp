@@ -36,6 +36,80 @@ namespace
 		ImVec2(512.0f, 512.0f),
 	};
 
+	void LoadPNGSourceOverrides(
+		const std::filesystem::path& SourcePath, int32_t SourceWidth, int32_t SourceHeight,
+		int32_t PositionX, int32_t PositionY, int32_t Width, int32_t Height,
+		std::vector<uint8_t>& InkData, std::vector<uint8_t>& AttributeData, std::vector<uint8_t>& MaskData)
+	{
+		// Check whether the source uses the PNG override files.
+		if (FAppSprite::SupportImageFormat(SourcePath) != EImageFormat::PNG)
+		{
+			return;
+		}
+
+		// Check whether the source and sprite fit whole attribute cells.
+		if (SourceWidth <= 0 || SourceHeight <= 0 || Width <= 0 || Height <= 0 ||
+			PositionX < 0 || PositionY < 0 || SourceWidth % 8 != 0 || SourceHeight % 8 != 0 ||
+			PositionX % 8 != 0 || PositionY % 8 != 0 || Width % 8 != 0 || Height % 8 != 0)
+		{
+			return;
+		}
+
+		// Check whether the sprite lies inside the source without adding signed coordinates.
+		if (PositionX > SourceWidth - Width || PositionY > SourceHeight - Height)
+		{
+			return;
+		}
+
+		// Calculate the byte strides and source column shared by all three planes.
+		const size_t SourceStride = static_cast<size_t>(SourceWidth) / 8;
+		const size_t SpriteStride = static_cast<size_t>(Width) / 8;
+		const size_t SourceColumn = static_cast<size_t>(PositionX) / 8;
+
+		// Load each saved plane independently, keeping converted data when it is unavailable.
+		auto LoadData = [&](const wchar_t* Extension, int32_t RowHeight, std::vector<uint8_t>& Output)
+			{
+				// Find the override beside the source PNG.
+				std::filesystem::path DataPath = SourcePath;
+				DataPath.replace_extension(Extension);
+				// Check whether the source plane has been saved.
+				if (!std::filesystem::exists(DataPath))
+				{
+					return;
+				}
+
+				// Calculate the full source size and sprite rows for this plane.
+				const size_t ExpectedSize = SourceStride * (SourceHeight / RowHeight);
+				const size_t SourceRow = static_cast<size_t>(PositionY / RowHeight);
+				const size_t RowCount = static_cast<size_t>(Height / RowHeight);
+
+				// Read the full source plane before replacing converted sprite data.
+				std::vector<uint8_t> Data;
+				const std::error_code Error = IO::LoadBinaryData(Data, DataPath);
+				// Check whether the saved plane matches the full source dimensions.
+				if (Error || Data.size() != ExpectedSize)
+				{
+					LOG_ERROR("[LoadPNGSourceOverrides] Invalid override file: {}", DataPath.string());
+					return;
+				}
+
+				// Copy the sprite rectangle without changing the saved bytes.
+				Output.resize(SpriteStride * RowCount);
+				for (size_t Row = 0; Row < RowCount; ++Row)
+				{
+					// Calculate the source and destination offsets for this row.
+					const size_t SourceOffset = (SourceRow + Row) * SourceStride + SourceColumn;
+					const size_t DestinationOffset = Row * SpriteStride;
+					std::memcpy(Output.data() + DestinationOffset, Data.data() + SourceOffset, SpriteStride);
+				}
+			};
+
+		// Apply the saved source planes over the PNG conversion fallback.
+		LoadData(L".ink", 1, InkData);
+		LoadData(L".attr", 8, AttributeData);
+		LoadData(L".mask", 1, MaskData);
+	}
+
 }
 
 int32_t FSprite::StaticUniqueID = 0;
@@ -1073,6 +1147,11 @@ bool SSpriteList::RepairImportData(const std::filesystem::path& FilePath, const 
 			};
 			UI::ZXIndexColorToZXAttributeColor(IndexedData, Width, Height, InkData, AttributeData, MaskData, Settings);
 
+			// Restore saved source bytes before writing the missing sprite files.
+			LoadPNGSourceOverrides(
+				SourcePath, Source.Width, Source.Height, PositionX, PositionY, Width, Height,
+				InkData, AttributeData, MaskData);
+
 			auto SaveData = [&](const char* Field, const wchar_t* Extension, const std::vector<uint8_t>& Data)
 				{
 					const std::filesystem::path DataFile = IO::NormalizePath(std::filesystem::absolute(ImportPath / FromUtf8(SpriteName).concat(Extension)));
@@ -1327,6 +1406,15 @@ bool SSpriteList::ImportSprites(const std::filesystem::path& FilePath, std::vect
 				NewSprite->ZXColorView->AttributeData,
 				NewSprite->ZXColorView->MaskData,
 				Settings);
+
+			// Restore source bytes before applying the sprite's own saved files.
+			LoadPNGSourceOverrides(
+				NewSprite->SourcePathFile, Source.Width, Source.Height,
+				NewSprite->SpritePositionToImageX, NewSprite->SpritePositionToImageY,
+				NewSprite->Width, NewSprite->Height,
+				NewSprite->ZXColorView->InkData,
+				NewSprite->ZXColorView->AttributeData,
+				NewSprite->ZXColorView->MaskData);
 		}
 
 		// data files
