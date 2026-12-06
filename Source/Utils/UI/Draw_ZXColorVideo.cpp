@@ -891,7 +891,12 @@ void UI::ZXIndexColorToZXAttributeColor(
 				OutputMaskData[PixelsOffset] = ~Mask;
 			}
 
-			bool bBright = (InkColor & 0x08) && (PaperColor & 0x08);
+			// A black or transparent component does not constrain the other color's shade.
+			const bool bInkHasShade = (InkColor & 0x07) != 0;
+			const bool bPaperHasShade = (PaperColor & 0x07) != 0;
+			const bool bBright = bInkHasShade == bPaperHasShade
+				? (InkColor & 0x08) && (PaperColor & 0x08)
+				: ((bInkHasShade ? InkColor : PaperColor) & 0x08) != 0;
 			InkColor &= 0x07;
 			PaperColor &= 0x07;
 

@@ -96,8 +96,9 @@ void SPalette::NativeInitialize(const FNativeDataInitialize& Data)
 					// Apply the sampled Ink, Paper and brightness only to the selected row.
 					if (Event.ButtonIndex < 2)
 					{
-						ButtonSubcolor[Event.ButtonIndex][ESubcolor::Ink] = Subcolor[ESubcolor::Ink];
-						ButtonSubcolor[Event.ButtonIndex][ESubcolor::Paper] = Subcolor[ESubcolor::Paper];
+						const uint8_t Shade = (Attribute & 0x40) >> 3;
+						ButtonSubcolor[Event.ButtonIndex][ESubcolor::Ink] = Subcolor[ESubcolor::Ink] | Shade;
+						ButtonSubcolor[Event.ButtonIndex][ESubcolor::Paper] = Subcolor[ESubcolor::Paper] | Shade;
 						ButtonSubcolor[Event.ButtonIndex][ESubcolor::Bright] = Subcolor[ESubcolor::Bright];
 					}
 				}
@@ -335,18 +336,11 @@ void SPalette::Display_Colors()
 		const float OperationX = StartPosition.x + PaletteBox + (ColorSize + ColorSpacing) * 8.0f + 16.0f;
 		const float OperationPaddingY = ImMax(0.0f, (PreviewSize - ImGui::GetFontSize()) * 0.5f);
 
-		auto RowColorLambda = [this](uint8_t ButtonIndex, ESubcolor::Type Component)
-			{
-				uint8_t ColorIndex = ButtonSubcolor[ButtonIndex][Component];
-				// Keep transparency distinct from opaque black.
-				if (ColorIndex != EZXColor::Transparent)
-				{
-					// Apply this row's common brightness to either component.
-					ColorIndex = (ColorIndex & 0x07) | ((ButtonSubcolor[ButtonIndex][ESubcolor::Bright] == EZXColor::True) << 3);
-					ColorIndex = ColorIndex == EZXColor::Black ? EZXColor::Black_ : ColorIndex;
-				}
-				return ColorIndex;
-			};
+		// Show the resolved shade on both preview colors while keeping black and transparency distinct.
+		auto PreviewColor = [](uint8_t ColorIndex, bool bBright) -> uint8_t
+		{
+			return (ColorIndex & 0x07) != 0 ? (ColorIndex & 0x07) | (bBright << 3) : ColorIndex;
+		};
 
 		ImGui::PushID("IPMPalette");
 		for (uint8_t ButtonIndex = 0; ButtonIndex < 2; ++ButtonIndex)
@@ -364,8 +358,8 @@ void SPalette::Display_Colors()
 					(ColorIndex / 8) * (ColorSize + ColorSpacing)));
 				ImGui::PushID(ColorIndex);
 				// Mark both selected components within this row's palette.
-				const bool bIsSelected = ColorIndex == RowColorLambda(ButtonIndex, ESubcolor::Ink) ||
-					ColorIndex == RowColorLambda(ButtonIndex, ESubcolor::Paper);
+				const bool bIsSelected = ColorIndex == ButtonSubcolor[ButtonIndex][ESubcolor::Ink] ||
+					ColorIndex == ButtonSubcolor[ButtonIndex][ESubcolor::Paper];
 				ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, bIsSelected ? 0.0f : 3.0f);
 				uint8_t ButtonPressed = INDEX_NONE;
 				// The row selects the drawing button, while the click selects Ink or Paper.
@@ -396,7 +390,7 @@ void SPalette::Display_Colors()
 						if ((ColorIndex & 0x07) != 0)
 						{
 							const EZXColor Bright = (ColorIndex & 0x08) ? EZXColor::True : EZXColor::False;
-							// Apply the selected shade to both Ink and Paper of this row.
+							// Publish the selected shade for consumers of the palette event.
 							ButtonSubcolor[TargetButtonIndex][ESubcolor::Bright] = Bright;
 							Subcolor[ESubcolor::Bright] = Bright;
 							Event.SelectedColorIndex = Bright;
@@ -426,7 +420,10 @@ void SPalette::Display_Colors()
 			// Use one solid selected color for standalone attributes and an Ink/Paper pair for combinations.
 			ImGui::SetCursorPos(RowPosition + ImVec2(ColorBox, (RowHeight - PairPreviewSize) * 0.5f));
 			ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 3.0f);
-			ImGui::ColorButton("InkPaper", UI::ToVec4(UI::ZXSpectrumColorRGBA[bAttributeOnly ? ButtonColor[ButtonIndex] : EZXColor::Transparent]),
+			const uint8_t Ink = ButtonSubcolor[ButtonIndex][ESubcolor::Ink];
+			const uint8_t Paper = ButtonSubcolor[ButtonIndex][ESubcolor::Paper];
+			const bool bBright = ResolveBrushBright(Ink, Paper, false);
+			ImGui::ColorButton("InkPaper", UI::ToVec4(UI::ZXSpectrumColorRGBA[bAttributeOnly ? PreviewColor(ButtonColor[ButtonIndex], bBright) : EZXColor::Transparent]),
 				ImGuiColorEditFlags_AlphaPreview | ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoDragDrop,
 				ImVec2(PairPreviewSize, PairPreviewSize));
 			ImGui::PopStyleVar();
@@ -438,7 +435,7 @@ void SPalette::Display_Colors()
 			}
 			else
 			{
-				const uint8_t ColorIndices[2] = { RowColorLambda(ButtonIndex, ESubcolor::Ink), RowColorLambda(ButtonIndex, ESubcolor::Paper) };
+				const uint8_t ColorIndices[2] = { PreviewColor(Ink, bBright), PreviewColor(Paper, bBright) };
 				const ImU32 Colors[2] = { ImGui::GetColorU32(UI::ToVec4(UI::ZXSpectrumColorRGBA[ColorIndices[0]])),
 					ImGui::GetColorU32(UI::ToVec4(UI::ZXSpectrumColorRGBA[ColorIndices[1]])) };
 				const ImVec2 Min = ImGui::GetItemRectMin() + ImVec2(0.75f, 0.75f);

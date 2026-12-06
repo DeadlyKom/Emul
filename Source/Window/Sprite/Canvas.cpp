@@ -51,6 +51,92 @@ struct FSourceZXDiff
 	std::vector<uint8_t> PreviewInk;
 	std::vector<uint8_t> PreviewAttribute;
 	std::vector<uint8_t> PreviewMask;
+	std::vector<uint8_t> EquivalentCells;
+
+	void FindEquivalentCells()
+	{
+		// Check that both versions contain complete ZX pixel, attribute and mask planes.
+		if (Width <= 0 || Height <= 0 || Width % 8 != 0 || Height % 8 != 0)
+		{
+			return;
+		}
+		const size_t Stride = static_cast<size_t>(Width >> 3);
+		const size_t PixelSize = Stride * Height;
+		const size_t CellCount = Stride * (Height >> 3);
+		auto HasData = [](const FZXDataDiff& Diff, size_t Size)
+		{
+			return Diff.SourceData.size() == Size && Diff.SavedData.size() == Size;
+		};
+		if (!HasData(Ink, PixelSize) || !HasData(Attribute, CellCount) || !HasData(Mask, PixelSize))
+		{
+			return;
+		}
+
+		// Compare actual ZX colors, including both phases of FLASH and opaque black.
+		auto VisibleColor = [](uint8_t Attr, bool bInk, bool bFlashPhase) -> uint8_t
+		{
+			const bool bSwapColors = bFlashPhase && (Attr & 0x80) != 0;
+			const uint8_t Color = (bInk != bSwapColors ? Attr : Attr >> 3) & 0x07;
+			return Color == 0 ? EZXColor::Black_ : Color | ((Attr & 0x40) >> 3);
+		};
+		auto IsEquivalentRow = [&](size_t Index, uint8_t SavedAttr, uint8_t SourceAttr)
+		{
+			// Different opacity is visible regardless of the pixel and attribute encoding.
+			const uint8_t Opacity = Mask.SavedData[Index];
+			if (Opacity != Mask.SourceData[Index])
+			{
+				return false;
+			}
+			const uint8_t SavedInk = Ink.SavedData[Index];
+			const uint8_t SourceInk = Ink.SourceData[Index];
+			if (Opacity == 0 || (SavedAttr == SourceAttr && ((SavedInk ^ SourceInk) & Opacity) == 0))
+			{
+				return true;
+			}
+			// Check only opaque pixels when the raw encodings differ.
+			for (uint16_t Bit = 1; Bit <= 0x80; Bit <<= 1)
+			{
+				const bool bSavedInk = (SavedInk & Bit) != 0;
+				const bool bSourceInk = (SourceInk & Bit) != 0;
+				if ((Opacity & Bit) != 0 &&
+					(VisibleColor(SavedAttr, bSavedInk, false) != VisibleColor(SourceAttr, bSourceInk, false) ||
+					 VisibleColor(SavedAttr, bSavedInk, true) != VisibleColor(SourceAttr, bSourceInk, true)))
+				{
+					return false;
+				}
+			}
+			return true;
+		};
+
+		// Record cells whose saved representation can be kept for any merge operation.
+		EquivalentCells.assign(CellCount, true);
+		for (size_t Cell = 0; Cell < CellCount; ++Cell)
+		{
+			const uint8_t SavedAttr = Attribute.SavedData[Cell];
+			const uint8_t SourceAttr = Attribute.SourceData[Cell];
+			const size_t FirstRow = (Cell / Stride) * 8 * Stride + Cell % Stride;
+			for (size_t Row = 0; Row < 8; ++Row)
+			{
+				if (!IsEquivalentRow(FirstRow + Row * Stride, SavedAttr, SourceAttr))
+				{
+					EquivalentCells[Cell] = false;
+					break;
+				}
+			}
+		}
+	}
+
+	bool IsEquivalentByte(size_t Index, bool bAttribute) const
+	{
+		// Map a pixel or mask byte to its cell if visual comparison was possible.
+		if (EquivalentCells.empty())
+		{
+			return false;
+		}
+		const size_t Stride = static_cast<size_t>(Width >> 3);
+		const size_t Cell = bAttribute ? Index : (Index / Stride / 8) * Stride + Index % Stride;
+		return EquivalentCells[Cell] != 0;
+	}
 
 	void UpdatePreviewData()
 	{
@@ -59,13 +145,19 @@ struct FSourceZXDiff
 		{
 			return;
 		}
-		auto MergeData = [](const FZXDataDiff& Diff, EOperation Operation, std::vector<uint8_t>& Output) -> void
+		auto MergeData = [this](const FZXDataDiff& Diff, EOperation Operation, std::vector<uint8_t>& Output, bool bAttribute) -> void
 		{
 			// Create a result for the same byte positions as the two original versions.
 			Output.resize(Diff.SourceData.size());
 			// Calculate each result byte without accumulating previous previews.
 			for (size_t Index = 0; Index < Output.size(); ++Index)
 			{
+				// Preserve the saved encoding when both versions draw the same cell.
+				if (IsEquivalentByte(Index, bAttribute))
+				{
+					Output[Index] = Diff.SavedData[Index];
+					continue;
+				}
 				switch (Operation)
 				{
 				case EOperation::And:
@@ -81,9 +173,9 @@ struct FSourceZXDiff
 			}
 		};
 		// Build the three components for both Preview and Apply.
-		MergeData(Ink, InkOperation, PreviewInk);
-		MergeData(Attribute, AttributeOperation, PreviewAttribute);
-		MergeData(Mask, MaskOperation, PreviewMask);
+		MergeData(Ink, InkOperation, PreviewInk, false);
+		MergeData(Attribute, AttributeOperation, PreviewAttribute, true);
+		MergeData(Mask, MaskOperation, PreviewMask, false);
 		bPreviewDirty = false;
 	}
 };
@@ -479,10 +571,11 @@ void SCanvas::NativeInitialize(const FNativeDataInitialize& Data)
 					// Extract both colors from the sampled attribute.
 					const uint8_t AttributeInkColor = Event.SelectedColorIndex & 0x07;
 					const uint8_t AttributePaperColor = (Event.SelectedColorIndex >> 3) & 0x07;
-					// Preserve attribute black as an opaque color.
-					ButtonSubcolor[Event.ButtonIndex][ESubcolor::Ink] = AttributeInkColor == 0 ? EZXColor::Black_ : AttributeInkColor;
-					ButtonSubcolor[Event.ButtonIndex][ESubcolor::Paper] = AttributePaperColor == 0 ? EZXColor::Black_ : AttributePaperColor;
-					ButtonSubcolor[Event.ButtonIndex][ESubcolor::Bright] = (Event.SelectedColorIndex & 0x40) ? EZXColor::True : EZXColor::False;
+					const uint8_t Shade = (Event.SelectedColorIndex & 0x40) >> 3;
+					// Preserve the sampled shade and keep black opaque.
+					ButtonSubcolor[Event.ButtonIndex][ESubcolor::Ink] = AttributeInkColor == 0 ? EZXColor::Black_ : AttributeInkColor | Shade;
+					ButtonSubcolor[Event.ButtonIndex][ESubcolor::Paper] = AttributePaperColor == 0 ? EZXColor::Black_ : AttributePaperColor | Shade;
+					ButtonSubcolor[Event.ButtonIndex][ESubcolor::Bright] = Shade ? EZXColor::True : EZXColor::False;
 				}
 
 				// Allow the next stroke to apply the changed palette settings.
@@ -1495,13 +1588,17 @@ void SCanvas::Draw_PopupMenu()
 			ApplyLimitArea(true);
 		}
 		DrawLastItemTooltip("Применить текущее выделение ко всем кадрам текущего слоя.");
-		if (AsepriteSprite && AsepriteSprite->IsValid() && ImGui::MenuItem("Инверсия..."))
+		// Show inversion for any canvas with ZX pixel and attribute data.
+		if (!ZXColorView->InkData.empty() && !ZXColorView->AttributeData.empty())
 		{
-			FrameInversionRect = ZXColorView->RectangleMarqueeRect;
-			FrameInversionError.clear();
-			bOpenFrameInversionPopup = true;
+			if (ImGui::MenuItem("Инверсия..."))
+			{
+				FrameInversionRect = ZXColorView->RectangleMarqueeRect;
+				FrameInversionError.clear();
+				bOpenFrameInversionPopup = true;
+			}
+			DrawLastItemTooltip("Инвертировать пиксели и/или поменять местами INK и PAPER в выделенной области.");
 		}
-		DrawLastItemTooltip("Инвертировать пиксели и/или поменять местами INK и PAPER в выделенной области.");
 		ImGui::EndPopup();	
 	}
 	
@@ -1538,8 +1635,12 @@ void SCanvas::Draw_FrameInversionPopup()
 	ImGui::Checkbox("Атрибуты", &bInvertFrameAttributes);
 	DrawLastItemTooltip("Поменять местами цвета INK и PAPER в затронутых знакоместах.");
 
-	ImGui::Checkbox("Все кадры", &bInvertAllFrames);
-	DrawLastItemTooltip("Применить операцию ко всем кадрам и сохранить покадровые override-файлы.");
+	// Offer batch inversion only when the canvas has Aseprite frames.
+	if (AsepriteSprite && AsepriteSprite->IsValid())
+	{
+		ImGui::Checkbox("Все кадры", &bInvertAllFrames);
+		DrawLastItemTooltip("Применить операцию ко всем кадрам и сохранить покадровые override-файлы.");
+	}
 
 	if (!FrameInversionError.empty())
 	{
@@ -1584,8 +1685,8 @@ void SCanvas::Draw_SourceZXDiffPopup()
 				// Check that both versions were read and have matching byte positions.
 				return Data.State == FZXDataDiff::EState::Equal || Data.State == FZXDataDiff::EState::Different;
 			};
-			// Check whether all three components can be merged before deciding to show the window.
-			if (CanMergeData(Diff->Ink) && CanMergeData(Diff->Attribute) && CanMergeData(Diff->Mask))
+			// Use default merge results only when a visual comparison was unavailable.
+			if (Diff->EquivalentCells.empty() && CanMergeData(Diff->Ink) && CanMergeData(Diff->Attribute) && CanMergeData(Diff->Mask))
 			{
 				// Calculate the result of applying the default operations to the saved files again.
 				Diff->UpdatePreviewData();
@@ -1658,11 +1759,15 @@ void SCanvas::Draw_SourceZXDiffPopup()
 		{
 		case FZXDataDiff::EState::Equal:
 			ImGui::TextUnformatted("Identical");
-			DrawTooltip("Сохранённые данные и новая конвертация совпадают побайтно.");
+			DrawTooltip(SourceZXDiff->EquivalentCells.empty()
+				? "Сохранённые данные и новая конвертация совпадают побайтно."
+				: "После исключения визуально одинаковых знакомест различий нет.");
 			break;
 		case FZXDataDiff::EState::Different:
 			ImGui::Text("%zu of %zu bytes differ", Diff.DifferentBytes, Diff.SourceData.size());
-			DrawTooltip("Количество отличающихся байтов и общий размер данных.");
+			DrawTooltip(SourceZXDiff->EquivalentCells.empty()
+				? "Количество отличающихся байтов и общий размер данных."
+				: "Количество отличающихся байтов без учёта визуально одинаковых знакомест и общий размер данных.");
 			break;
 		case FZXDataDiff::EState::Missing:
 			ImGui::TextUnformatted("File missing");
@@ -2999,7 +3104,7 @@ bool SCanvas::BuildSourceZXDiff(int32_t Frame, FSourceZXDiff& Output) const
 		}
 	}
 
-	auto CompareData = [this, Frame](const char* Extension, FZXDataDiff& Diff) -> void
+	auto LoadSavedData = [this, Frame](const char* Extension, FZXDataDiff& Diff) -> void
 	{
 		std::filesystem::path DataPath;
 		// Check whether the saved ZX filename must include an Aseprite frame index.
@@ -3046,18 +3151,37 @@ bool SCanvas::BuildSourceZXDiff(int32_t Frame, FSourceZXDiff& Output) const
 			return;
 		}
 
-		// Calculate how many bytes differ between the saved and converted versions.
-		for (size_t Index = 0; Index < Diff.SourceData.size(); ++Index)
-		{
-			Diff.DifferentBytes += Diff.SavedData[Index] != Diff.SourceData[Index];
-		}
-		Diff.State = Diff.DifferentBytes > 0 ? FZXDataDiff::EState::Different : FZXDataDiff::EState::Equal;
+		Diff.State = FZXDataDiff::EState::Equal;
 	};
 
-	// Compare each saved ZX component with its own source conversion.
-	CompareData(".ink", Result.Ink);
-	CompareData(".attr", Result.Attribute);
-	CompareData(".mask", Result.Mask);
+	// Load the three saved components before comparing complete PNG cells.
+	LoadSavedData(".ink", Result.Ink);
+	LoadSavedData(".attr", Result.Attribute);
+	LoadSavedData(".mask", Result.Mask);
+	if (ImageFormat == EImageFormat::PNG)
+	{
+		Result.FindEquivalentCells();
+	}
+
+	// Count differing bytes only in cells that can actually change the image.
+	auto CountDifferences = [&Result](FZXDataDiff& Diff, bool bAttribute)
+	{
+		if (Diff.State != FZXDataDiff::EState::Equal)
+		{
+			return;
+		}
+		for (size_t Index = 0; Index < Diff.SourceData.size(); ++Index)
+		{
+			Diff.DifferentBytes += Diff.SavedData[Index] != Diff.SourceData[Index] && !Result.IsEquivalentByte(Index, bAttribute);
+		}
+		if (Diff.DifferentBytes > 0)
+		{
+			Diff.State = FZXDataDiff::EState::Different;
+		}
+	};
+	CountDifferences(Result.Ink, false);
+	CountDifferences(Result.Attribute, true);
+	CountDifferences(Result.Mask, false);
 	Output = std::move(Result);
 	return true;
 }
@@ -3290,11 +3414,14 @@ void SCanvas::InvertZXDataInRect(
 	bool bInvertPixels,
 	bool bInvertAttributes) const
 {
+	// Clip the selection to the complete ZX cells stored by the canvas.
 	const int32_t BoundaryX = Width >> 3;
-	const int32_t MinX = ImClamp(static_cast<int32_t>(floorf(Rect.Min.x)), 0, Width);
-	const int32_t MinY = ImClamp(static_cast<int32_t>(floorf(Rect.Min.y)), 0, Height);
-	const int32_t MaxX = ImClamp(static_cast<int32_t>(ceilf(Rect.Max.x)), 0, Width);
-	const int32_t MaxY = ImClamp(static_cast<int32_t>(ceilf(Rect.Max.y)), 0, Height);
+	const int32_t ZXWidth = BoundaryX << 3;
+	const int32_t ZXHeight = (Height >> 3) << 3;
+	const int32_t MinX = ImClamp(static_cast<int32_t>(floorf(Rect.Min.x)), 0, ZXWidth);
+	const int32_t MinY = ImClamp(static_cast<int32_t>(floorf(Rect.Min.y)), 0, ZXHeight);
+	const int32_t MaxX = ImClamp(static_cast<int32_t>(ceilf(Rect.Max.x)), 0, ZXWidth);
+	const int32_t MaxY = ImClamp(static_cast<int32_t>(ceilf(Rect.Max.y)), 0, ZXHeight);
 	if (BoundaryX <= 0 || MinX >= MaxX || MinY >= MaxY)
 	{
 		return;
@@ -3348,14 +3475,36 @@ bool SCanvas::ApplyFrameInversion()
 	{
 		return false;
 	}
-	if (!AsepriteSprite || !AsepriteSprite->IsValid())
-	{
-		FrameInversionError = "Нет загруженной анимации Aseprite.";
-		return false;
-	}
 	if (FrameInversionRect.GetWidth() <= 0.0f || FrameInversionRect.GetHeight() <= 0.0f)
 	{
 		FrameInversionError = "Сначала выделите область на Canvas.";
+		return false;
+	}
+
+	// Apply the inversion to the working ZX data on a single-image canvas.
+	if (ImageFormat != EImageFormat::Aseprite)
+	{
+		InvertZXDataInRect(
+			ZXColorView->InkData,
+			ZXColorView->AttributeData,
+			FrameInversionRect,
+			bInvertFramePixels,
+			bInvertFrameAttributes);
+		// Display the edited ZX data when the source image was visible.
+		if (OptionsFlags[0] & FCanvasOptionsFlags::Source)
+		{
+			OptionsFlags[0] = FCanvasOptionsFlags::Ink | FCanvasOptionsFlags::Attribute | FCanvasOptionsFlags::Mask;
+		}
+		bIPMDirty = true;
+		bNeedConvertZXToCanvas = true;
+		bRefreshCanvas = true;
+		return true;
+	}
+
+	// Check that the Aseprite frame data is available before saving overrides.
+	if (!AsepriteSprite || !AsepriteSprite->IsValid())
+	{
+		FrameInversionError = "Нет загруженной анимации Aseprite.";
 		return false;
 	}
 
@@ -3806,13 +3955,13 @@ void SCanvas::UndoSwapPixel(FPixelToCanvas& Param)
 					{
 						const bool bInkTransparent = Subcolor[ESubcolor::Ink] == EZXColor::Transparent;
 						const bool bPaperTransparent = Subcolor[ESubcolor::Paper] == EZXColor::Transparent;
-						const bool bBrightTransparent = Subcolor[ESubcolor::Bright] == EZXColor::Transparent;
-
 						const uint8_t InkColor = bInkTransparent ? (_Attribute & 0x07) : Subcolor[ESubcolor::Ink] & 0x07;
 						const uint8_t PaperColor = bPaperTransparent ? ((_Attribute >> 3) & 0x07) : Subcolor[ESubcolor::Paper] & 0x07;
 
-						// Preserve the original brightness when its palette setting is transparent.
-						const bool bBright = (bTransparentMask || bBrightTransparent) ? (_Attribute & 0x40) : Subcolor[ESubcolor::Bright] == EZXColor::True;
+						// Resolve BRIGHT from the brush colors while preserving it in transparent view.
+						const bool bCellBright = (_Attribute & 0x40) != 0;
+						const bool bBright = bTransparentMask ? bCellBright :
+							ResolveBrushBright(Subcolor[ESubcolor::Ink], Subcolor[ESubcolor::Paper], bCellBright);
 						const bool bFlash = bTransparentMask ? (_Attribute & 0x80) : Subcolor[ESubcolor::Flash] == EZXColor::True;
 
 						Attribute = (bFlash << 7) | (bBright << 6) | (PaperColor << 3) | InkColor;

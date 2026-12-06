@@ -19,6 +19,20 @@ namespace ESubcolor
 	};
 }
 
+// Use the Ink shade first, then Paper, and preserve the cell for black or transparent colors.
+constexpr bool ResolveBrushBright(uint8_t InkColor, uint8_t PaperColor, bool bCellBright)
+{
+	if ((InkColor & 0x07) != 0)
+	{
+		return (InkColor & 0x08) != 0;
+	}
+	if ((PaperColor & 0x07) != 0)
+	{
+		return (PaperColor & 0x08) != 0;
+	}
+	return bCellBright;
+}
+
 namespace EPixelOperation
 {
 	enum Type : uint8_t
