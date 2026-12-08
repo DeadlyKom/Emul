@@ -90,6 +90,7 @@ private:
 	void Imput_SetToolMode_Eraser()				{ SetToolMode(EToolMode::Eraser, true);				}
 	void Imput_SetToolMode_Eyedropper()			{ SetToolMode(EToolMode::Eyedropper, true);			}
 	void Imput_SetToolMode_PaintBucket()		{ SetToolMode(EToolMode::PaintBucket, true);		}
+	void Imput_SetToolMode_Invert();
 	void ApplyToolMode();
 
 	void Imput_SelectAll();
@@ -103,6 +104,7 @@ private:
 	void CopySelectionToClipboard(bool bCut);
 	void CommitZXCanvasEdit(const std::shared_ptr<FSourceZXApplyAction>& Action);
 	void CommitSourceCanvasEdit(const std::shared_ptr<FSourceCanvasEditAction>& Action);
+	void Imput_Fill();
 	void Imput_Delete();
 	void Imput_Undo();
 	void Imput_Redo();
@@ -175,6 +177,7 @@ private:
 		const std::vector<uint8_t>& AttributeData,
 		const std::vector<uint8_t>& MaskData);
 	void Set_PixelToCanvas(const ImVec2& Position, uint8_t ButtonIndex);
+	FPixelToCanvas GetBrushOperation(uint8_t ButtonIndex) const;
 
 	void UpdateCursorColor(bool bButton = false);
 
@@ -186,6 +189,8 @@ private:
 
 	// undo/redo
 	void UndoSwapPixel(FPixelToCanvas& Param);
+	void SwapZXPixels(FPixelToCanvas& Param, std::vector<uint8_t>& InkData,
+		std::vector<uint8_t>& AttributeData, std::vector<uint8_t>& MaskData) const;
 
 	struct FSpriteNameOption
 	{

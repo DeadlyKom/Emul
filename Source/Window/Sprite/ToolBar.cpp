@@ -106,29 +106,31 @@ void SToolBar::Render()
 			const float ButtonOffsetX = ImClamp((VisibleWidth - ButtonWidth) * 0.5f, 0.0f, ImMax(0.0f, PanelWidth - ButtonWidth));
 			ImGui::SetCursorPosX(ButtonOffsetX);
 			const bool bPressed = ImGui::ImageButton(ID, Image.ShaderResourceView, Image.Size, ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f), BackgroundColor, bSelectedCondition ? SelectedColor : TintColor);
+			ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f, 6.0f));
 			ImGui::SetItemTooltip("%s", Tooltip);
+			ImGui::PopStyleVar();
 			return bPressed;
 		};
 
 		ImGui::BeginChild("##Tools", ImVec2(0.0f, ToolsHeight), ImGuiChildFlags_AlwaysUseWindowPadding, PanelFlags);
 
-		if (ButtonLambda("Tools##RectangleMarquee", "Rectangle Marquee", ImageRectangleMarquee, IsEqualToolMode(EToolMode::RectangleMarquee)))
+		if (ButtonLambda("Tools##RectangleMarquee", "Rectangle Marquee\nM", ImageRectangleMarquee, IsEqualToolMode(EToolMode::RectangleMarquee)))
 		{
 			SetToolMode(EToolMode::RectangleMarquee, true);
 		}
-		if (ButtonLambda("Tools##Pencil", "Pencil", ImagePencil, IsEqualToolMode(EToolMode::Pencil)))
+		if (ButtonLambda("Tools##Pencil", "Pencil\nB", ImagePencil, IsEqualToolMode(EToolMode::Pencil)))
 		{
 			SetToolMode(EToolMode::Pencil, true);
 		}
-		if (ButtonLambda("Tools##Eraser", "Eraser", ImageEraser, IsEqualToolMode(EToolMode::Eraser)))
+		if (ButtonLambda("Tools##Eraser", "Eraser\nE", ImageEraser, IsEqualToolMode(EToolMode::Eraser)))
 		{
 			SetToolMode(EToolMode::Eraser, true);
 		}
-		if (ButtonLambda("Tools##Eyedropper", "Eyedropper", ImageEyedropper, IsEqualToolMode(EToolMode::Eyedropper)))
+		if (ButtonLambda("Tools##Eyedropper", "Eyedropper\nI", ImageEyedropper, IsEqualToolMode(EToolMode::Eyedropper)))
 		{
 			SetToolMode(EToolMode::Eyedropper, true);
 		}
-		if (ButtonLambda("Tools##PaintBucket", "Paint Bucket", ImagePaintBucket, IsEqualToolMode(EToolMode::PaintBucket)))
+		if (ButtonLambda("Tools##PaintBucket", "Paint Bucket\nG", ImagePaintBucket, IsEqualToolMode(EToolMode::PaintBucket)))
 		{
 			SetToolMode(EToolMode::PaintBucket, true);
 		}
@@ -136,42 +138,42 @@ void SToolBar::Render()
 		// Check whether the active canvas supports Invert.
 		const std::shared_ptr<SCanvas> Canvas = SCanvas::GetActiveCanvas();
 		ImGui::BeginDisabled(!Canvas || !Canvas->IsIPMMode());
-		if (ButtonLambda("Tools##Invert", "Invert", ImageInvert, IsEqualToolMode(EToolMode::Invert)))
+		if (ButtonLambda("Tools##Invert", "Invert\nV", ImageInvert, IsEqualToolMode(EToolMode::Invert)))
 		{
 			SetToolMode(EToolMode::Invert, true);
 		}
 		ImGui::EndDisabled();
 
-		if (IsEqualToolMode(EToolMode::Invert) && ImGui::Shortcut(ImGuiKey_Escape, ImGuiInputFlags_RouteFocused))
-		{
-			SetToolMode(EToolMode::None, true);
-		}
-
 		//ImGui::Text("%i, %i", ToolMode[0], ToolMode[1]);
 
 		ImGui::EndChild();
 
+		const std::shared_ptr<SViewerBase> Parent = GetParent();
+		const std::shared_ptr<SWindow> Preview = Parent ? Parent->GetWindow(NAME_SpritePreview) : nullptr;
+		const bool bPreviewOpen = Preview && Preview->IsOpen();
+		const bool bCanTogglePreview = Preview && (bPreviewOpen || Canvas);
+
 		// Draw the Preview button once its icon has loaded.
+		bool bPreviewPressed = false;
 		if (ImagePreview.IsValid())
 		{
-			const std::shared_ptr<SViewerBase> Parent = GetParent();
-			const std::shared_ptr<SWindow> Preview = Parent ? Parent->GetWindow(NAME_SpritePreview) : nullptr;
-			const bool bPreviewOpen = Preview && Preview->IsOpen();
 			ImGui::SetCursorPosY(PreviewY);
-			// Allow closing an open preview even when there is no active canvas.
-			ImGui::BeginDisabled(!Preview || (!bPreviewOpen && !Canvas));
-			if (ButtonLambda("Tools##Preview", "Preview", ImagePreview, bPreviewOpen))
-			{
-				if (bPreviewOpen)
-				{
-					Preview->Close();
-				}
-				else
-				{
-					Preview->Open();
-				}
-			}
+			ImGui::BeginDisabled(!bCanTogglePreview);
+			bPreviewPressed = ButtonLambda("Tools##Preview", "Preview\nF7", ImagePreview, bPreviewOpen);
 			ImGui::EndDisabled();
+		}
+
+		// Toggle Preview from the keyboard or the toolbar button.
+		if (bCanTogglePreview && (ImGui::Shortcut(ImGuiKey_F7, ImGuiInputFlags_RouteGlobal) || bPreviewPressed))
+		{
+			if (bPreviewOpen)
+			{
+				Preview->Close();
+			}
+			else
+			{
+				Preview->Open();
+			}
 		}
 
 		ImGui::PopStyleVar(3);

@@ -1355,12 +1355,12 @@ void SCanvas::SetupHotKeys()
 	auto Self = std::dynamic_pointer_cast<SCanvas>(shared_from_this());
 	Hotkeys =
 	{
-		{ ImGuiKey_Escape,								ImGuiInputFlags_Repeat,	std::bind(&ThisClass::Imput_SetToolMode_None,				Self)	},	// 
 		{ ImGuiKey_M,									ImGuiInputFlags_Repeat,	std::bind(&ThisClass::Imput_SetToolMode_RectangleMarquee,	Self)	},	// 
 		{ ImGuiKey_B,									ImGuiInputFlags_Repeat,	std::bind(&ThisClass::Imput_SetToolMode_Pencil,				Self)	},	// 
 		{ ImGuiKey_E,									ImGuiInputFlags_Repeat,	std::bind(&ThisClass::Imput_SetToolMode_Eraser,				Self)	},	// 
-		{ ImGuiKey_G,									ImGuiInputFlags_Repeat,	std::bind(&ThisClass::Imput_SetToolMode_PaintBucket,		Self)	},	// 
+		{ ImGuiKey_G,									ImGuiInputFlags_Repeat,	std::bind(&ThisClass::Imput_SetToolMode_PaintBucket,		Self)	},	// (G)
 		{ ImGuiKey_I,									ImGuiInputFlags_Repeat,	std::bind(&ThisClass::Imput_SetToolMode_Eyedropper,			Self)	},	//
+		{ ImGuiKey_V,									ImGuiInputFlags_Repeat,	std::bind(&ThisClass::Imput_SetToolMode_Invert,				Self)	},	// (V)
 
 		{ ImGuiMod_Ctrl | ImGuiKey_A,					ImGuiInputFlags_Repeat,	std::bind(&ThisClass::Imput_SelectAll,						Self)	},	// (ctrl + A)
 		{ ImGuiMod_Ctrl | ImGuiKey_C,					ImGuiInputFlags_None,	std::bind(&ThisClass::Imput_Copy,							Self)	},	// (ctrl + C)
@@ -1371,6 +1371,7 @@ void SCanvas::SetupHotKeys()
 		{ ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_Z,	ImGuiInputFlags_Repeat,	std::bind(&ThisClass::Imput_Redo,							Self)	},	// (ctrl + shift + Z)
 
 		// global
+		{ ImGuiKey_F,									ImGuiInputFlags_RouteGlobal | ImGuiInputFlags_RouteUnlessBgFocused,	std::bind(&ThisClass::Imput_Fill,			Self)	},	// (F)
 		{ ImGuiMod_Ctrl | ImGuiKey_S,					ImGuiInputFlags_Repeat | ImGuiInputFlags_RouteGlobal,	std::bind(&ThisClass::Imput_Save,							Self)	},	// (ctrl + S)
 		{ ImGuiKey_Comma,								ImGuiInputFlags_Repeat | ImGuiInputFlags_RouteGlobal,	std::bind(&ThisClass::Imput_PreviousFrame,					Self)	},	// (<)
 		{ ImGuiKey_Enter,								ImGuiInputFlags_Repeat | ImGuiInputFlags_RouteGlobal,	std::bind(&ThisClass::Imput_Play,							Self)	},	// (Enter)
@@ -2466,14 +2467,34 @@ void SCanvas::Input_HotKeys()
 		return;
 	}
 
-	// Route confirmation and cancellation to the floating paste before the canvas shortcuts.
-	if (FloatingPaste)
+	// Give pending selection actions priority over resetting the current tool.
+	const bool bHasMarquee = bRectangleMarqueeActive || ZXColorView->bVisibilityRectangleMarquee;
+	const bool bCancelAcrossEditor = FloatingPaste || bHasMarquee || IsEqualToolMode(EToolMode::Invert);
+	const ImGuiInputFlags CancelRoute = bCancelAcrossEditor
+		? ImGuiInputFlags_RouteGlobal | ImGuiInputFlags_RouteUnlessBgFocused
+		: ImGuiInputFlags_RouteFocused;
+	if (!ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel) &&
+		ImGui::Shortcut(ImGuiKey_Escape, CancelRoute))
 	{
-		if (ImGui::Shortcut(ImGuiKey_Escape, ImGuiInputFlags_RouteFocused))
+		if (FloatingPaste)
 		{
 			FinishFloatingPaste(false);
 		}
-		else if (ImGui::Shortcut(ImGuiKey_Enter, ImGuiInputFlags_RouteFocused))
+		else if (bHasMarquee)
+		{
+			Reset_RectangleMarquee();
+		}
+		else
+		{
+			Imput_SetToolMode_None();
+		}
+		return;
+	}
+
+	// Route confirmation to the floating paste before the canvas shortcuts.
+	if (FloatingPaste)
+	{
+		if (ImGui::Shortcut(ImGuiKey_Enter, ImGuiInputFlags_RouteFocused))
 		{
 			FinishFloatingPaste(true);
 		}
@@ -2567,6 +2588,15 @@ void SCanvas::Input_Mouse()
 			Event.ImagePosition = Delta;
 			SendEvent(Event);
 		}
+	}
+}
+
+void SCanvas::Imput_SetToolMode_Invert()
+{
+	// Match the toolbar availability of Invert.
+	if (IsIPMMode())
+	{
+		SetToolMode(EToolMode::Invert, true);
 	}
 }
 
@@ -3167,6 +3197,82 @@ void SCanvas::CommitZXCanvasEdit(const std::shared_ptr<FSourceZXApplyAction>& Ac
 		UndoQueue.EndContinuous();
 	}
 	UndoQueue.SetWithUndo(Action);
+}
+
+void SCanvas::Imput_Fill()
+{
+	// Wait for an in-progress selection to finish before filling the editable frame.
+	if (bRectangleMarqueeActive ||
+		FrameMode != EFrameMode::None || Width <= 0 || Height <= 0 ||
+		ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel))
+	{
+		return;
+	}
+
+	// Use the selection when visible and otherwise fill the entire editable canvas.
+	const bool bSource = !IsIPMMode();
+	const int32_t FillWidth = bSource ? Width : (Width & ~7);
+	const int32_t FillHeight = bSource ? Height : (Height & ~7);
+	const ImRect FillRect = ZXColorView->bVisibilityRectangleMarquee
+		? ZXColorView->RectangleMarqueeRect
+		: ImRect(0.0f, 0.0f, float(FillWidth), float(FillHeight));
+
+	// Clip the rectangle to the available pixels or to complete ZX attribute cells.
+	const int32_t Left = ImClamp(static_cast<int32_t>(floorf(FillRect.Min.x)), 0, FillWidth);
+	const int32_t Top = ImClamp(static_cast<int32_t>(floorf(FillRect.Min.y)), 0, FillHeight);
+	const int32_t Right = ImClamp(static_cast<int32_t>(ceilf(FillRect.Max.x)), 0, FillWidth);
+	const int32_t Bottom = ImClamp(static_cast<int32_t>(ceilf(FillRect.Max.y)), 0, FillHeight);
+	if (Left >= Right || Top >= Bottom)
+	{
+		return;
+	}
+
+	// Fill source pixels with the primary color and record the result as one edit.
+	if (bSource)
+	{
+		if (ZXColorView->IndexedData.size() != static_cast<size_t>(Width) * Height)
+		{
+			return;
+		}
+		auto Action = std::make_shared<FSourceCanvasEditAction>();
+		Action->IndexedData = ZXColorView->IndexedData;
+		UI::FillRegion(ImRect(float(Left), float(Top), float(Right), float(Bottom)),
+			Action->IndexedData, Width, Height, ButtonColor[0]);
+		CommitSourceCanvasEdit(Action);
+		return;
+	}
+
+	// Check that the brush can access all three ZX planes.
+	const size_t PixelSize = static_cast<size_t>(Width >> 3) * Height;
+	const size_t AttributeSize = static_cast<size_t>(Width >> 3) * (Height >> 3);
+	if (ZXColorView->InkData.size() != PixelSize || ZXColorView->MaskData.size() != PixelSize ||
+		ZXColorView->AttributeData.size() != AttributeSize)
+	{
+		return;
+	}
+
+	// In attribute-only mode, apply the brush once per cell touched by the rectangle.
+	FPixelToCanvas Brush = GetBrushOperation(0);
+	const bool bAttributeOnly = Brush.Canvas == FCanvasOptionsFlags::Attribute;
+	const int32_t Step = bAttributeOnly ? 8 : 1;
+	const int32_t StartX = bAttributeOnly ? (Left & ~7) : Left;
+	const int32_t StartY = bAttributeOnly ? (Top & ~7) : Top;
+	for (int32_t Y = StartY; Y < Bottom; Y += Step)
+	{
+		for (int32_t X = StartX; X < Right; X += Step)
+		{
+			Brush.Position.emplace_back(float(X), float(Y));
+		}
+	}
+	Brush.Color.resize(Brush.Position.size(), ButtonColor[0]);
+
+	// Apply the brush to a copy so undo swaps the complete ZX edit in one step.
+	auto Action = std::make_shared<FSourceZXApplyAction>();
+	Action->InkData = ZXColorView->InkData;
+	Action->AttributeData = ZXColorView->AttributeData;
+	Action->MaskData = ZXColorView->MaskData;
+	SwapZXPixels(Brush, Action->InkData, Action->AttributeData, Action->MaskData);
+	CommitZXCanvasEdit(Action);
 }
 
 void SCanvas::Imput_Delete()
@@ -4395,40 +4501,44 @@ void SCanvas::Set_PixelToCanvas(const ImVec2& Position, uint8_t ButtonIndex)
 	LastSetPixelColorIndex = ColorIndex;
 
 	// Create the operation using the selected mouse button color.
-	FPixelToCanvas Pixel;
-	{
-		Pixel.Position.push_back(DrawPosition);
-		Pixel.Color.push_back(ColorIndex);
-		Pixel.Canvas = OptionsFlags[0];
-		Pixel.PixelOperation = ButtonPixelOperation[ButtonIndex];
-
-		// Standalone pixels always have a bit operation, even if a combined mode selected None.
-		if (Pixel.Canvas == FCanvasOptionsFlags::Ink && Pixel.PixelOperation == EPixelOperation::None)
-		{
-			Pixel.PixelOperation = ButtonIndex == 0 ? EPixelOperation::Set : EPixelOperation::Res;
-		}
-		// Record the selected standalone attribute operation for drawing and undo.
-		if (Pixel.Canvas == FCanvasOptionsFlags::Attribute)
-		{
-			Pixel.PixelOperation = ButtonAttributeOperation[ButtonIndex];
-		}
-
-		// Resolve the shared mask preset into this stroke's actual bit operation.
-		if (Pixel.Canvas == FCanvasOptionsFlags::Mask)
-		{
-			Pixel.PixelOperation = MaskOperation == EPixelOperation::Xor ? EPixelOperation::Xor :
-				(ButtonIndex == 0 ? EPixelOperation::Set : EPixelOperation::Res);
-		}
-
-		// Copy this button's Ink, Paper and brightness together with shared Flash.
-		for (uint8_t Index = 0; Index < ESubcolor::MAX; ++Index)
-		{
-			Pixel.Subcolor[Index] = Index <= ESubcolor::Bright ? ButtonSubcolor[ButtonIndex][Index] : Subcolor[Index];
-		}
-	}
+	FPixelToCanvas Pixel = GetBrushOperation(ButtonIndex);
+	Pixel.Position.push_back(DrawPosition);
+	Pixel.Color.push_back(ColorIndex);
 
 	UndoQueue.SetWithUndo(std::make_shared<Undo::TAction<FPixelToCanvas>>(
 		std::bind(&ThisClass::UndoSwapPixel, this, std::placeholders::_1), Pixel));
+}
+
+FPixelToCanvas SCanvas::GetBrushOperation(uint8_t ButtonIndex) const
+{
+	FPixelToCanvas Pixel;
+	Pixel.Canvas = OptionsFlags[0];
+	Pixel.PixelOperation = ButtonPixelOperation[ButtonIndex];
+
+	// Standalone pixels always have a bit operation, even if a combined mode selected None.
+	if (Pixel.Canvas == FCanvasOptionsFlags::Ink && Pixel.PixelOperation == EPixelOperation::None)
+	{
+		Pixel.PixelOperation = ButtonIndex == 0 ? EPixelOperation::Set : EPixelOperation::Res;
+	}
+	// Record the selected standalone attribute operation for drawing and undo.
+	if (Pixel.Canvas == FCanvasOptionsFlags::Attribute)
+	{
+		Pixel.PixelOperation = ButtonAttributeOperation[ButtonIndex];
+	}
+
+	// Resolve the shared mask preset into this stroke's actual bit operation.
+	if (Pixel.Canvas == FCanvasOptionsFlags::Mask)
+	{
+		Pixel.PixelOperation = MaskOperation == EPixelOperation::Xor ? EPixelOperation::Xor :
+			(ButtonIndex == 0 ? EPixelOperation::Set : EPixelOperation::Res);
+	}
+
+	// Copy this button's Ink, Paper and brightness together with shared Flash.
+	for (uint8_t Index = 0; Index < ESubcolor::MAX; ++Index)
+	{
+		Pixel.Subcolor[Index] = Index <= ESubcolor::Bright ? ButtonSubcolor[ButtonIndex][Index] : Subcolor[Index];
+	}
+	return Pixel;
 }
 
 void SCanvas::UpdateCursorColor(bool bButton /*= false*/)
@@ -4871,9 +4981,6 @@ bool SCanvas::FrameDifferenceZXColor(
 
 void SCanvas::UndoSwapPixel(FPixelToCanvas& Param)
 {
-	// Use this operation's palette for all drawing and transparency checks.
-	const auto& Subcolor = Param.Subcolor;
-
 	// Use the mode recorded when this operation was created.
 	if (Param.Canvas & FCanvasOptionsFlags::Source)
 	{
@@ -4890,142 +4997,151 @@ void SCanvas::UndoSwapPixel(FPixelToCanvas& Param)
 	else
 	{
 		bIPMDirty = true;
-		for (int32_t Index = (int32_t)Param.Color.size() - 1; Index >= 0 ; --Index)
-		{
-			const ImVec2& Position = Param.Position[Index];
-			uint32_t& Color = Param.Color[Index];
-
-			const int32_t Boundary_X = Width >> 3;
-			const int32_t Boundary_Y = Height >> 3;
-
-			const int32_t x = (uint32_t)Position.x;
-			const int32_t y = (uint32_t)Position.y;
-
-			const int32_t bx = x / 8;
-			const int32_t dx = x % 8;
-			const int32_t by = y / 8;
-			const int32_t dy = y % 8;
-
-			const int32_t InkMaskOffset = (by * 8 + dy) * Boundary_X + bx;
-			uint8_t& Pixels = ZXColorView->InkData[InkMaskOffset];
-			// Preserve the original pixel byte for XOR before the undo exchange.
-			const uint8_t _Pixels = Pixels;
-			uint8_t& Mask = ZXColorView->MaskData[InkMaskOffset];
-			// Preserve the original mask byte for XOR before the undo exchange.
-			const uint8_t _Mask = Mask;
-			uint8_t& Attribute = ZXColorView->AttributeData[by * Boundary_X + bx];
-			uint8_t _Attribute = Attribute;
-
-			// swap pixel color
-			const uint8_t PixelBit = 1 << (7 - dx);
-			const uint8_t Flags = Param.Canvas & ~FCanvasOptionsFlags::Source;
-
-			// Keep pixels unchanged for None, including during undo and redo.
-			if ((Flags & FCanvasOptionsFlags::Ink) && Param.PixelOperation != EPixelOperation::None)
-			{
-				uint8_t& PixelsByte = reinterpret_cast<uint8_t*>(&Color)[3];
-				uint8_t Diff = (Pixels ^ PixelsByte) & PixelBit;
-				Pixels ^= Diff;
-				PixelsByte ^= Diff;
-			}
-			// Standalone mask operations also exchange the bit when the selected Ink is transparent.
-			if (Flags == FCanvasOptionsFlags::Mask ||
-				((Flags & FCanvasOptionsFlags::Mask) && Subcolor[ESubcolor::Ink] != EZXColor::Transparent))
-			{
-				uint8_t& MaskByte = reinterpret_cast<uint8_t*>(&Color)[2];
-				uint8_t Diff = (Mask ^ MaskByte) & PixelBit;
-				Mask ^= Diff;
-				MaskByte ^= Diff;
-			}
-			// Save or restore the attribute whenever this operation can change it.
-			if (Flags & FCanvasOptionsFlags::Attribute)
-			{
-				std::swap(Attribute, reinterpret_cast<uint8_t*>(&Color)[1]);
-			}
-
-			// set pixel color
-			uint8_t& _Color = reinterpret_cast<uint8_t*>(&Color)[0];
-			if (_Color != EZXColor::None)
-			{
-				// Apply the recorded pixel operation independently of the selected colors.
-				if (Flags & FCanvasOptionsFlags::Ink)
-				{
-					switch (Param.PixelOperation)
-					{
-					case EPixelOperation::Set:
-						Pixels |= PixelBit;
-						break;
-					case EPixelOperation::Res:
-						Pixels &= ~PixelBit;
-						break;
-					case EPixelOperation::Xor:
-						Pixels = _Pixels ^ PixelBit;
-						break;
-					case EPixelOperation::None:
-						break;
-					}
-				}
-				// Apply the resolved bit operation without using palette colors in standalone mask mode.
-				if (Flags == FCanvasOptionsFlags::Mask)
-				{
-					switch (Param.PixelOperation)
-					{
-					case EPixelOperation::Set:
-						Mask |= PixelBit;
-						break;
-					case EPixelOperation::Res:
-						Mask &= ~PixelBit;
-						break;
-					case EPixelOperation::Xor:
-						Mask = _Mask ^ PixelBit;
-						break;
-					}
-				}
-				// Preserve the existing color-driven mask behavior in combined modes.
-				else if ((Flags & FCanvasOptionsFlags::Mask) && Subcolor[ESubcolor::Ink] != EZXColor::Transparent)
-				{
-					const uint8_t PixelBit = 1 << (7 - dx);
-					const bool bOperation = _Color != EZXColor::Transparent;
-					if (bOperation)
-					{
-						Mask |= PixelBit;										// set bit
-					}
-					else
-					{
-						Mask &= ~(PixelBit);									// reset bit
-					}
-				}
-				// Write attributes only when this operation enables attribute editing.
-				if (Flags & FCanvasOptionsFlags::Attribute)
-				{
-					// XOR in standalone attribute mode exchanges Ink/Paper and preserves Bright/Flash.
-					if (Flags == FCanvasOptionsFlags::Attribute && Param.PixelOperation == EPixelOperation::Xor)
-					{
-						Attribute = (_Attribute & 0xc0) | ((_Attribute & 0x07) << 3) | ((_Attribute >> 3) & 0x07);
-					}
-					else
-					{
-						const bool bInkTransparent = Subcolor[ESubcolor::Ink] == EZXColor::Transparent;
-						const bool bPaperTransparent = Subcolor[ESubcolor::Paper] == EZXColor::Transparent;
-						const uint8_t InkColor = bInkTransparent ? (_Attribute & 0x07) : Subcolor[ESubcolor::Ink] & 0x07;
-						const uint8_t PaperColor = bPaperTransparent ? ((_Attribute >> 3) & 0x07) : Subcolor[ESubcolor::Paper] & 0x07;
-
-						// Resolve BRIGHT from the brush colors while preserving it in transparent view.
-						const bool bCellBright = (_Attribute & 0x40) != 0;
-						const bool bBright = bTransparentMask ? bCellBright :
-							ResolveBrushBright(Subcolor[ESubcolor::Ink], Subcolor[ESubcolor::Paper], bCellBright);
-						const bool bFlash = bTransparentMask ? (_Attribute & 0x80) : Subcolor[ESubcolor::Flash] == EZXColor::True;
-
-						Attribute = (bFlash << 7) | (bBright << 6) | (PaperColor << 3) | InkColor;
-					}
-				}
-
-				_Color = EZXColor::None;
-			}
-		}
+		SwapZXPixels(Param, ZXColorView->InkData, ZXColorView->AttributeData, ZXColorView->MaskData);
 		bNeedConvertZXToCanvas = true;
 	}
 	bRefreshCanvas = true;
+}
+
+void SCanvas::SwapZXPixels(FPixelToCanvas& Param, std::vector<uint8_t>& InkData,
+	std::vector<uint8_t>& AttributeData, std::vector<uint8_t>& MaskData) const
+{
+	// Use the palette recorded for this operation.
+	const auto& Subcolor = Param.Subcolor;
+
+	for (int32_t Index = (int32_t)Param.Color.size() - 1; Index >= 0 ; --Index)
+	{
+		const ImVec2& Position = Param.Position[Index];
+		uint32_t& Color = Param.Color[Index];
+
+		const int32_t Boundary_X = Width >> 3;
+		const int32_t Boundary_Y = Height >> 3;
+
+		const int32_t x = (uint32_t)Position.x;
+		const int32_t y = (uint32_t)Position.y;
+
+		const int32_t bx = x / 8;
+		const int32_t dx = x % 8;
+		const int32_t by = y / 8;
+		const int32_t dy = y % 8;
+
+		const int32_t InkMaskOffset = (by * 8 + dy) * Boundary_X + bx;
+		uint8_t& Pixels = InkData[InkMaskOffset];
+		// Preserve the original pixel byte for XOR before the undo exchange.
+		const uint8_t _Pixels = Pixels;
+		uint8_t& Mask = MaskData[InkMaskOffset];
+		// Preserve the original mask byte for XOR before the undo exchange.
+		const uint8_t _Mask = Mask;
+		uint8_t& Attribute = AttributeData[by * Boundary_X + bx];
+		uint8_t _Attribute = Attribute;
+
+		// swap pixel color
+		const uint8_t PixelBit = 1 << (7 - dx);
+		const uint8_t Flags = Param.Canvas & ~FCanvasOptionsFlags::Source;
+
+		// Keep pixels unchanged for None, including during undo and redo.
+		if ((Flags & FCanvasOptionsFlags::Ink) && Param.PixelOperation != EPixelOperation::None)
+		{
+			uint8_t& PixelsByte = reinterpret_cast<uint8_t*>(&Color)[3];
+			uint8_t Diff = (Pixels ^ PixelsByte) & PixelBit;
+			Pixels ^= Diff;
+			PixelsByte ^= Diff;
+		}
+		// Standalone mask operations also exchange the bit when the selected Ink is transparent.
+		if (Flags == FCanvasOptionsFlags::Mask ||
+			((Flags & FCanvasOptionsFlags::Mask) && Subcolor[ESubcolor::Ink] != EZXColor::Transparent))
+		{
+			uint8_t& MaskByte = reinterpret_cast<uint8_t*>(&Color)[2];
+			uint8_t Diff = (Mask ^ MaskByte) & PixelBit;
+			Mask ^= Diff;
+			MaskByte ^= Diff;
+		}
+		// Save or restore the attribute whenever this operation can change it.
+		if (Flags & FCanvasOptionsFlags::Attribute)
+		{
+			std::swap(Attribute, reinterpret_cast<uint8_t*>(&Color)[1]);
+		}
+
+		// set pixel color
+		uint8_t& _Color = reinterpret_cast<uint8_t*>(&Color)[0];
+		if (_Color != EZXColor::None)
+		{
+			// Apply the recorded pixel operation independently of the selected colors.
+			if (Flags & FCanvasOptionsFlags::Ink)
+			{
+				switch (Param.PixelOperation)
+				{
+				case EPixelOperation::Set:
+					Pixels |= PixelBit;
+					break;
+				case EPixelOperation::Res:
+					Pixels &= ~PixelBit;
+					break;
+				case EPixelOperation::Xor:
+					Pixels = _Pixels ^ PixelBit;
+					break;
+				case EPixelOperation::None:
+					break;
+				}
+			}
+			// Apply the resolved bit operation without using palette colors in standalone mask mode.
+			if (Flags == FCanvasOptionsFlags::Mask)
+			{
+				switch (Param.PixelOperation)
+				{
+				case EPixelOperation::Set:
+					Mask |= PixelBit;
+					break;
+				case EPixelOperation::Res:
+					Mask &= ~PixelBit;
+					break;
+				case EPixelOperation::Xor:
+					Mask = _Mask ^ PixelBit;
+					break;
+				}
+			}
+			// Preserve the existing color-driven mask behavior in combined modes.
+			else if ((Flags & FCanvasOptionsFlags::Mask) && Subcolor[ESubcolor::Ink] != EZXColor::Transparent)
+			{
+				const uint8_t PixelBit = 1 << (7 - dx);
+				const bool bOperation = _Color != EZXColor::Transparent;
+				if (bOperation)
+				{
+					Mask |= PixelBit;										// set bit
+				}
+				else
+				{
+					Mask &= ~(PixelBit);									// reset bit
+				}
+			}
+			// Write attributes only when this operation enables attribute editing.
+			if (Flags & FCanvasOptionsFlags::Attribute)
+			{
+				// XOR in standalone attribute mode exchanges Ink/Paper and preserves Bright/Flash.
+				if (Flags == FCanvasOptionsFlags::Attribute && Param.PixelOperation == EPixelOperation::Xor)
+				{
+					Attribute = (_Attribute & 0xc0) | ((_Attribute & 0x07) << 3) | ((_Attribute >> 3) & 0x07);
+				}
+				else
+				{
+					const bool bInkTransparent = Subcolor[ESubcolor::Ink] == EZXColor::Transparent;
+					const bool bPaperTransparent = Subcolor[ESubcolor::Paper] == EZXColor::Transparent;
+					const uint8_t InkColor = bInkTransparent ? (_Attribute & 0x07) : Subcolor[ESubcolor::Ink] & 0x07;
+					const uint8_t PaperColor = bPaperTransparent ? ((_Attribute >> 3) & 0x07) : Subcolor[ESubcolor::Paper] & 0x07;
+
+					// Resolve BRIGHT from the brush colors while preserving it in transparent view.
+					const bool bCellBright = (_Attribute & 0x40) != 0;
+					const bool bBright = bTransparentMask ? bCellBright :
+						ResolveBrushBright(Subcolor[ESubcolor::Ink], Subcolor[ESubcolor::Paper], bCellBright);
+					const bool bFlash = bTransparentMask ? (_Attribute & 0x80) : Subcolor[ESubcolor::Flash] == EZXColor::True;
+
+					Attribute = (bFlash << 7) | (bBright << 6) | (PaperColor << 3) | InkColor;
+				}
+			}
+
+			_Color = EZXColor::None;
+		}
+	}
 }
 
 bool SCanvas::SplitSpriteName(const std::string& Name, std::string& Base, int32_t& Number) const
