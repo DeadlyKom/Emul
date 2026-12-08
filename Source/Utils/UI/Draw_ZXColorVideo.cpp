@@ -296,6 +296,25 @@ void Draw_RectangleMarquee(std::shared_ptr<UI::FZXColorView> ZXColorView, const 
 	ImVec2 A = VisibleRect.Min + (RectangleMarqueeRectTmp.Min / ZXColorView->Image.Size - ZXColorView->UV.Min) * UVToPixels;
 	ImVec2 B = VisibleRect.Min + (RectangleMarqueeRectTmp.Max / ZXColorView->Image.Size - ZXColorView->UV.Min) * UVToPixels;
 
+	// Inset the outline at the image edges so it stays visible when the image fills the view.
+	const ImVec2 EdgeInset = ImMin(ImVec2(1.0f, 1.0f), (B - A) * 0.25f);
+	if (RectangleMarqueeRectTmp.Min.x == 0.0f)
+	{
+		A.x += EdgeInset.x;
+	}
+	if (RectangleMarqueeRectTmp.Min.y == 0.0f)
+	{
+		A.y += EdgeInset.y;
+	}
+	if (RectangleMarqueeRectTmp.Max.x == ZXColorView->Image.Size.x)
+	{
+		B.x -= EdgeInset.x;
+	}
+	if (RectangleMarqueeRectTmp.Max.y == ZXColorView->Image.Size.y)
+	{
+		B.y -= EdgeInset.y;
+	}
+
 	ImDrawList* DrawList = ImGui::GetWindowDrawList();
 	DrawList->AddCallback(OnDrawCallback_LineMarchingAnts, ZXColorView.get());
 

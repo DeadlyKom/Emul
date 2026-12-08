@@ -2407,9 +2407,10 @@ void SCanvas::ApplyToolMode()
 
 void SCanvas::Imput_SelectAll()
 {
+	// Switch to the selection tool and synchronize the toolbar.
 	if (ToolMode[0] != EToolMode::RectangleMarquee)
 	{
-		return;
+		Imput_SetToolMode_RectangleMarquee();
 	}
 
 	ZXColorView->bVisibilityRectangleMarquee = true;
