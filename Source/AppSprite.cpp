@@ -220,10 +220,10 @@ void FAppSprite::Initialize()
 									{"##Layout_Canvas", 1.0f, ImGuiDir_None, {
 									}}
 								}}
-							}}
+							}, 50.0f}
 						}}
 					}}
-				}}
+				}, 32.0f}
 			}};
 
 		Viewer->NativeInitialize(Data);

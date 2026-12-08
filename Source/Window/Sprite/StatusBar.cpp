@@ -12,8 +12,7 @@ SStatusBar::SStatusBar(EFont::Type _FontName, std::string _DockSlot /*= ""*/)
 	: Super(FWindowInitializer()
 		.SetName(ThisWindowName)
 		.SetFontName(_FontName)
-		.SetDockSlot(_DockSlot)
-		.SetIncludeInWindows(true))
+		.SetDockSlot(_DockSlot))
 	, CanvasSize(0.0f, 0.0f)
 	, MousePosition(0.0f, 0.0f)
 	, CanvasScale(1.0f)
@@ -50,16 +49,24 @@ void SStatusBar::Render()
 		return;
 	}
 
-	ImGui::Begin(GetWindowName().c_str(), &bOpen);
+	const ImGuiWindowFlags PanelFlags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollWithMouse;
+	if (ImGui::Begin(GetWindowName().c_str(), nullptr, PanelFlags))
 	{
+		// Center the text in the visible strip, including the editor padding below the panel.
+		const ImGuiViewport* Viewport = ImGui::GetWindowViewport();
+		const float VisibleHeight = Viewport->Pos.y + Viewport->Size.y - ImGui::GetWindowPos().y;
+		const float TextHeight = ImGui::GetTextLineHeight();
+		const float TextOffsetY = ImClamp((VisibleHeight - TextHeight) * 0.5f, 0.0f, ImMax(0.0f, ImGui::GetWindowHeight() - TextHeight));
+		ImGui::SetCursorPosY(TextOffsetY);
+
 		Draw_MousePosition();
 		// Format the current zoom without trailing zeroes and align it to the right edge.
 		const std::string ScaleText = std::format("x{:.5g}", CanvasScale);
 		const ImVec2 Padding(0.0f, 0.0f);
 		ImGui::SameLine();
 		UI::TextAligned(ScaleText.c_str(), { 1.0f, 0.5f }, &Padding);
-		ImGui::End();
 	}
+	ImGui::End();
 }
 
 void SStatusBar::Destroy()

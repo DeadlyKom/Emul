@@ -321,6 +321,27 @@ void SViewerBase::CreateDockLayout(ImGuiID ParentDockID, FDockSlot& Slot)
 			&Slot.ChildDockID[OppositeDir]
 		);
 
+		// Pin the panel to its slot before the dockspace is rendered.
+		if (Slot.FixedPanelSize > 0.0f)
+		{
+			ImGuiDockNode* PanelNode = ImGui::DockBuilderGetNode(Slot.ChildDockID[AtDir]);
+			const bool bHorizontalSplit = Slot.SplitDir == ImGuiDir_Left || Slot.SplitDir == ImGuiDir_Right;
+			const ImGuiAxis SplitAxis = bHorizontalSplit ? ImGuiAxis_X : ImGuiAxis_Y;
+			const ImGuiDockNodeFlags ResizeFlag = bHorizontalSplit ? ImGuiDockNodeFlags_NoResizeX : ImGuiDockNodeFlags_NoResizeY;
+			PanelNode->SizeRef[SplitAxis] = Slot.FixedPanelSize;
+			PanelNode->SetLocalFlags(PanelNode->LocalFlags | ResizeFlag | ImGuiDockNodeFlags_NoTabBar
+				| ImGuiDockNodeFlags_NoUndocking | ImGuiDockNodeFlags_NoDocking);
+
+			for (auto& Window : Windows | std::views::values | std::views::join)
+			{
+				if (Window->GetDockSlot() == Slot.SlotName)
+				{
+					ImGui::DockBuilderDockWindow(Window->GetWindowName().c_str(), PanelNode->ID);
+					Window->ResetDock();
+				}
+			}
+		}
+
 		if (Slot.ChildSlots.size() > AtDir)
 		{
 			Slot.ChildSlots[AtDir].ParentDockID = Slot.ChildDockID[AtDir];

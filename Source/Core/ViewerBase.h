@@ -6,10 +6,11 @@
 
 struct FDockSlot
 {
-	FDockSlot(const std::string& _SlotName = "", float _SplitRatio = 0.0f, ImGuiDir _SplitDir = ImGuiDir::ImGuiDir_None, std::vector<FDockSlot> _ChildSlots = {})
+	FDockSlot(const std::string& _SlotName = "", float _SplitRatio = 0.0f, ImGuiDir _SplitDir = ImGuiDir::ImGuiDir_None, std::vector<FDockSlot> _ChildSlots = {}, float _FixedPanelSize = 0.0f)
 		: SlotName(_SlotName)
 		, SplitRatio(_SplitRatio)
 		, SplitDir(_SplitDir)
+		, FixedPanelSize(_FixedPanelSize)
 		, ParentDockID(0)
 		, ChildSlots(_ChildSlots)
 	{
@@ -20,6 +21,7 @@ struct FDockSlot
 	std::string SlotName;
 	float SplitRatio;
 	ImGuiDir SplitDir;
+	float FixedPanelSize;
 
 	ImGuiID ParentDockID;
 	ImGuiID ChildDockID[2];

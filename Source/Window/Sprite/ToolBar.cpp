@@ -12,8 +12,7 @@ SToolBar::SToolBar(EFont::Type _FontName, std::string _DockSlot /*= ""*/)
 	: Super(FWindowInitializer()
 		.SetName(ThisWindowName)
 		.SetFontName(_FontName)
-		.SetDockSlot(_DockSlot)
-		.SetIncludeInWindows(true))
+		.SetDockSlot(_DockSlot))
 {
 	ToolMode[0] = EToolMode::None;
 	ToolMode[1] = EToolMode::None;
@@ -63,14 +62,29 @@ void SToolBar::Render()
 		return;
 	}
 
-	ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, ImVec2(50.0f, 65.0f));
-	ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(1.0f, 1.0f));
-	ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(1.0f, 1.0f));
+	const ImGuiWindowFlags PanelFlags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollWithMouse;
 
-	ImGui::Begin(GetWindowName().c_str(), &bOpen);
+	ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+	const bool bVisible = ImGui::Begin(GetWindowName().c_str(), nullptr, PanelFlags);
+	ImGui::PopStyleVar();
+	if (bVisible)
 	{
-		const float DefaultWidth = ImGui::GetContentRegionAvail().x;
-		auto ButtonLambda = [DefaultWidth](const char* ID, FImageHandle ImageHandle, bool bSelectedCondition, float& AvailWidth) -> bool
+		const ImVec2 PanelPadding(0.0f, 8.0f);
+		const ImVec2 FramePadding(1.0f, 1.0f);
+		const ImVec2 ItemSpacing(1.0f, 1.0f);
+		const float ButtonHeight = 32.0f + FramePadding.y * 2.0f;
+		const float PanelHeight = PanelPadding.y * 2.0f + ButtonHeight * 6.0f + ItemSpacing.y * 5.0f;
+
+		ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, PanelPadding);
+		ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, FramePadding);
+		ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ItemSpacing);
+		ImGui::BeginChild("##Tools", ImVec2(0.0f, PanelHeight), ImGuiChildFlags_AlwaysUseWindowPadding, PanelFlags);
+
+		// Include the editor padding to the right of the docked panel.
+		const ImGuiViewport* Viewport = ImGui::GetWindowViewport();
+		const float VisibleWidth = Viewport->Pos.x + Viewport->Size.x - ImGui::GetWindowPos().x;
+		const float PanelWidth = ImGui::GetWindowWidth();
+		auto ButtonLambda = [VisibleWidth, PanelWidth](const char* ID, FImageHandle ImageHandle, bool bSelectedCondition) -> bool
 		{
 			FImageBase& Images = FImageBase::Get();
 			FImage& Image = Images.GetImage(ImageHandle);
@@ -79,45 +93,34 @@ void SToolBar::Render()
 				return false;
 			}
 
-			const ImVec2 Padding = ImGui::GetStyle().FramePadding;
 			const ImVec4 BackgroundColor = ImVec4(0.0f, 0.0f, 0.0f, 1.0f);
 			const ImVec4 TintColor = ImVec4(1.0f, 1.0f, 1.0f, 0.5f);
 			const ImVec4 SelectedColor = ImVec4(1.0f, 1.0f, 1.0f, 1.0f);
-			const float Width = Image.Size.x + Padding.x * 2.0f;
 
-			const bool bResult = ImGui::ImageButton(ID, Image.ShaderResourceView, Image.Size, ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f), BackgroundColor, bSelectedCondition ? SelectedColor : TintColor);
-
-			AvailWidth -= Width;
-			if (AvailWidth > Width)
-			{
-				ImGui::SameLine();
-			}
-			else if (AvailWidth < Width)
-			{
-				AvailWidth = DefaultWidth;
-			}
-
-			return bResult;
+			// Center the button in the visible strip and keep it inside the panel.
+			const float ButtonWidth = Image.Size.x + ImGui::GetStyle().FramePadding.x * 2.0f;
+			const float ButtonOffsetX = ImClamp((VisibleWidth - ButtonWidth) * 0.5f, 0.0f, ImMax(0.0f, PanelWidth - ButtonWidth));
+			ImGui::SetCursorPosX(ButtonOffsetX);
+			return ImGui::ImageButton(ID, Image.ShaderResourceView, Image.Size, ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f), BackgroundColor, bSelectedCondition ? SelectedColor : TintColor);
 		};
 
-		float AvailWidth = DefaultWidth;
-		if (ButtonLambda("Tools##RectangleMarquee", ImageRectangleMarquee, IsEqualToolMode(EToolMode::RectangleMarquee), AvailWidth))
+		if (ButtonLambda("Tools##RectangleMarquee", ImageRectangleMarquee, IsEqualToolMode(EToolMode::RectangleMarquee)))
 		{
 			SetToolMode(EToolMode::RectangleMarquee, true);
 		}
-		if (ButtonLambda("Tools##Pencil", ImagePencil, IsEqualToolMode(EToolMode::Pencil), AvailWidth))
+		if (ButtonLambda("Tools##Pencil", ImagePencil, IsEqualToolMode(EToolMode::Pencil)))
 		{
 			SetToolMode(EToolMode::Pencil, true);
 		}
-		if (ButtonLambda("Tools##Eraser", ImageEraser, IsEqualToolMode(EToolMode::Eraser), AvailWidth))
+		if (ButtonLambda("Tools##Eraser", ImageEraser, IsEqualToolMode(EToolMode::Eraser)))
 		{
 			SetToolMode(EToolMode::Eraser, true);
 		}
-		if (ButtonLambda("Tools##Eyedropper", ImageEyedropper, IsEqualToolMode(EToolMode::Eyedropper), AvailWidth))
+		if (ButtonLambda("Tools##Eyedropper", ImageEyedropper, IsEqualToolMode(EToolMode::Eyedropper)))
 		{
 			SetToolMode(EToolMode::Eyedropper, true);
 		}
-		if (ButtonLambda("Tools##PaintBucket", ImagePaintBucket, IsEqualToolMode(EToolMode::PaintBucket), AvailWidth))
+		if (ButtonLambda("Tools##PaintBucket", ImagePaintBucket, IsEqualToolMode(EToolMode::PaintBucket)))
 		{
 			SetToolMode(EToolMode::PaintBucket, true);
 		}
@@ -136,7 +139,7 @@ void SToolBar::Render()
 			}
 		}
 		ImGui::BeginDisabled(!bInvertEnabled);
-		if (ButtonLambda("Tools##Invert", ImageInvert, IsEqualToolMode(EToolMode::Invert), AvailWidth))
+		if (ButtonLambda("Tools##Invert", ImageInvert, IsEqualToolMode(EToolMode::Invert)))
 		{
 			SetToolMode(EToolMode::Invert, true);
 		}
@@ -149,9 +152,10 @@ void SToolBar::Render()
 
 		//ImGui::Text("%i, %i", ToolMode[0], ToolMode[1]);
 
-		ImGui::End();
+		ImGui::EndChild();
 		ImGui::PopStyleVar(3);
 	}
+	ImGui::End();
 }
 
 void SToolBar::Destroy()
