@@ -470,6 +470,11 @@ void FAppSprite::Show_MenuBar()
 	const ImGuiID NewCanvaseID = ImGui::GetCurrentWindow()->GetID(Modal_NewCanvasName);
 	const ImGuiID GridSettingsID = ImGui::GetCurrentWindow()->GetID(Modal_GridSettingsName);
 	const ImGuiID CodeGenerationID = ImGui::GetCurrentWindow()->GetID(Modal_CodeGenerationName);
+	const bool bCanOpenFile = ImGui::GetTopMostPopupModal() == nullptr;
+	bool bOpenNewCanvas = bCanOpenFile &&
+		ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_N, ImGuiInputFlags_RouteGlobal);
+	bool bOpenFile = bCanOpenFile &&
+		ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_O, ImGuiInputFlags_RouteGlobal);
 	bool bOpenGridSettings = false;
 
 	if (ImGui::BeginMenu(Menu_FileName))
@@ -478,22 +483,13 @@ void FAppSprite::Show_MenuBar()
 		{
 			if (ImGui::MenuItem(Menu_File_New_CanvasName, "Ctrl+N"))
 			{
-				ImGui::OpenPopup(NewCanvaseID);
+				bOpenNewCanvas = true;
 			}
 			ImGui::EndMenu();
 		}
 		if (ImGui::MenuItem(Menu_File_OpenName, "Ctrl+O"))
 		{
-			const std::filesystem::path OldPath = RecentFiles.empty() ? std::filesystem::path{} : RecentFiles.back().parent_path();
-			SFileDialog::OpenWindow(Viewer, "Select File", EDialogMode::Select,
-				[this](std::filesystem::path FilePath, EDialogStage Selected) -> void
-				{
-					if (Callback_OpenFile(FilePath))
-					{
-						RecentFiles.push_back(FilePath);
-					}
-					SFileDialog::CloseWindow();
-				}, OldPath, "*.*, *.aseprite, *.png, *.scr");
+			bOpenFile = true;
 		}
 		if (!RecentFiles.empty())
 		{
@@ -523,7 +519,10 @@ void FAppSprite::Show_MenuBar()
 
 		ImGui::Separator();
 
-		if (ImGui::MenuItem(Menu_File_SaveName, "Ctrl+S")) {}
+		if (ImGui::MenuItem(Menu_File_SaveName, "Ctrl+S", false, ActiveCanvasPtr != nullptr))
+		{
+			ActiveCanvasPtr->Imput_Save();
+		}
 		if (ImGui::MenuItem(Menu_File_SaveAsName, "Ctrl+Shift+S", false, ActiveCanvasPtr != nullptr))
 		{
 			Imput_SaveAs();
@@ -721,6 +720,27 @@ void FAppSprite::Show_MenuBar()
 			Imput_ClearSpriteList();
 		}
 		ImGui::EndMenu();
+	}
+
+	// Use the same file dialog for the menu and the global shortcut.
+	if (bOpenFile)
+	{
+		const std::filesystem::path OldPath = RecentFiles.empty() ? std::filesystem::path{} : RecentFiles.back().parent_path();
+		SFileDialog::OpenWindow(Viewer, "Select File", EDialogMode::Select,
+			[this](std::filesystem::path FilePath, EDialogStage Selected) -> void
+			{
+				if (Callback_OpenFile(FilePath))
+				{
+					RecentFiles.push_back(FilePath);
+				}
+				SFileDialog::CloseWindow();
+			}, OldPath, "*.*, *.aseprite, *.png, *.scr");
+	}
+
+	// Open the new canvas dialog at the same popup level for both triggers.
+	if (bOpenNewCanvas)
+	{
+		ImGui::OpenPopup(NewCanvaseID);
 	}
 
 	// Open the grid settings at the same popup level as the modal dialog.

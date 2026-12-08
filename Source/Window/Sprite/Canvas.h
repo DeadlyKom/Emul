@@ -55,6 +55,7 @@ public:
 	bool HasUnsavedChanges() const { return bSourceDirty || bAsepriteSourceDirty || bIPMDirty; }
 	bool ReloadFromSource();
 	bool CanExportSCR() const;
+	void Imput_Save();
 	bool SaveAs(const std::filesystem::path& FilePath);
 	void SetAsepriteLayerAssignments(
 		const std::string& InkLayer,
@@ -110,7 +111,6 @@ private:
 	void Imput_Delete();
 	void Imput_Undo();
 	void Imput_Redo();
-	void Imput_Save();
 	bool PrepareToChangeFrame();
 
 	// timeline
