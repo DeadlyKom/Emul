@@ -254,12 +254,36 @@ struct FFloatingPaste
 		return ImClamp(NewPosition, ImMin(ImVec2(), Limit), ImMax(ImVec2(), Limit));
 	}
 
-	ImVec2 ClampDraggedPosition(const ImVec2& NewPosition) const
+	ImVec2 ClampDraggedPosition(const ImVec2& NewPosition, const UI::FZXViewOptions* Grid) const
 	{
 		// Allow overhang while keeping at least one pixel on each axis inside the canvas.
 		const ImVec2 Pixel(1.0f, 1.0f);
 		const ImVec2 FragmentSize(static_cast<float>(Width), static_cast<float>(Height));
-		return ImClamp(NewPosition, Pixel - FragmentSize, GetEditableSize() - Pixel);
+		const ImVec2 MinPosition = Pixel - FragmentSize;
+		const ImVec2 MaxPosition = GetEditableSize() - Pixel;
+		const ImVec2 Position = ImClamp(NewPosition, MinPosition, MaxPosition);
+
+		// Check for a usable grid before snapping the fragment to its nearest valid node.
+		if (!Grid || Grid->GridSettingSize.x <= 0.0f || Grid->GridSettingSize.y <= 0.0f)
+		{
+			return Position;
+		}
+
+		const auto SnapAxis = [](float Value, float Min, float Max, float Step, float Offset)
+		{
+			// Limit the grid index so snapping cannot move the whole fragment outside the canvas.
+			const float First = ceilf((Min - Offset) / Step);
+			const float Last = floorf((Max - Offset) / Step);
+			if (First > Last)
+			{
+				return Value;
+			}
+			const float Nearest = floorf((Value - Offset) / Step + 0.5f);
+			return ImClamp(Nearest, First, Last) * Step + Offset;
+		};
+		return ImVec2(
+			SnapAxis(Position.x, MinPosition.x, MaxPosition.x, Grid->GridSettingSize.x, Grid->GridSettingOffset.x),
+			SnapAxis(Position.y, MinPosition.y, MaxPosition.y, Grid->GridSettingSize.y, Grid->GridSettingOffset.y));
 	}
 };
 
@@ -2442,6 +2466,10 @@ void SCanvas::Input_HotKeys()
 		{
 			FinishFloatingPaste(true);
 		}
+		else if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_A, ImGuiInputFlags_RouteFocused))
+		{
+			Imput_SelectAll();
+		}
 		return;
 	}
 
@@ -2621,6 +2649,12 @@ void SCanvas::ApplyToolMode()
 
 void SCanvas::Imput_SelectAll()
 {
+	// Commit any floating fragment before creating a selection on the working canvas.
+	if (FloatingPaste)
+	{
+		FinishFloatingPaste(true);
+	}
+
 	// Switch to the selection tool and synchronize the toolbar.
 	if (ToolMode[0] != EToolMode::RectangleMarquee)
 	{
@@ -2909,7 +2943,8 @@ void SCanvas::HandleFloatingPaste()
 	{
 		if (ImGui::IsMousePosValid())
 		{
-			const ImVec2 Position = Paste.ClampDraggedPosition(ImFloor(Mouse) - Paste.DragOffset);
+			const UI::FZXViewOptions* Grid = ImGui::GetIO().KeyAlt ? &ZXColorView->Options : nullptr;
+			const ImVec2 Position = Paste.ClampDraggedPosition(ImFloor(Mouse) - Paste.DragOffset, Grid);
 			if (Position != Paste.Position)
 			{
 				Paste.Position = Position;
@@ -3145,6 +3180,7 @@ void SCanvas::Imput_Delete()
 			bIPMDirty = true;
 			const uint8_t Flags = OptionsFlags[0] & ~FCanvasOptionsFlags::Source;
 
+			// Clear the enabled mask bits so the deleted region becomes transparent.
 			UI::FillRegion(FullRect,
 				(int32_t)ZXColorView->Image.Width, (int32_t)ZXColorView->Image.Height,
 				Flags & FCanvasOptionsFlags::Ink ? ZXColorView->InkData.data() : nullptr, 
@@ -3155,7 +3191,7 @@ void SCanvas::Imput_Delete()
 				EZXColor::Black,
 				EZXColor::White,
 				EZXColor::False,
-				EZXColor::True);
+				EZXColor::False);
 			bNeedConvertZXToCanvas = true;
 		}
 	}
