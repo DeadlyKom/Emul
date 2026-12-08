@@ -122,6 +122,9 @@
     <ClCompile Include="Window\Sprite\StatusBar.cpp">
       <Filter>Source\Window\Sprite</Filter>
     </ClCompile>
+    <ClCompile Include="Window\Sprite\Preview.cpp">
+      <Filter>Source\Window\Sprite</Filter>
+    </ClCompile>
     <ClCompile Include="Window\Sprite\SpriteList.cpp">
       <Filter>Source\Window\Sprite</Filter>
     </ClCompile>
@@ -415,6 +418,9 @@
       <Filter>Source\Window\Sprite</Filter>
     </ClInclude>
     <ClInclude Include="Window\Sprite\StatusBar.h">
+      <Filter>Source\Window\Sprite</Filter>
+    </ClInclude>
+    <ClInclude Include="Window\Sprite\Preview.h">
       <Filter>Source\Window\Sprite</Filter>
     </ClInclude>
     <ClInclude Include="Utils\UI\Draw_ZXColorVideo.h">

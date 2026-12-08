@@ -10,6 +10,7 @@
 #include <Window/Sprite/ToolBar.h>
 #include <Window/Sprite/Timeline.h>
 #include <Window/Sprite/StatusBar.h>
+#include <Window/Sprite/Preview.h>
 #include <Window/Sprite/SpriteList.h>
 #include <Window/Common/FileDialog.h>
 #include <Window/Sprite/SpriteMetadata.h>
@@ -236,6 +237,7 @@ void FAppSprite::Initialize()
 			{ NAME_Palette,			std::make_shared<SPalette>(NAME_DOS_12, "##Layout_Palette")},
 			{ NAME_ToolBar,			std::make_shared<SToolBar>(NAME_DOS_12, "##Layout_ToolBar")},
 			{ NAME_StatusBar,		std::make_shared<SStatusBar>(NAME_DOS_12, "##Layout_StatusBar")},
+			{ NAME_SpritePreview,	std::make_shared<SPreview>(NAME_DOS_12)},
 			{ NAME_Timeline,		std::make_shared<STimeline>(NAME_DOS_12, "##Layout_Timeline")},
 			{ NAME_SpriteList,		std::make_shared<SSpriteList>(NAME_DOS_12, "##Layout_SpriteList")},
 			{ NAME_SpriteMetadata,	std::make_shared<SSpriteMetadata>(NAME_DOS_12)},
@@ -818,13 +820,12 @@ bool FAppSprite::ShowModal_WindowQuit()
 
 bool FAppSprite::ShowModal_WindowNewCanvas()
 {
-	// always center this window when appearing
-	if (ImGui::IsWindowAppearing())
-	{
-		ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-	}
+	// Keep the dialog centered inside the converter's viewport.
+	const ImGuiViewport* Viewport = ImGui::GetMainViewport();
+	ImGui::SetNextWindowViewport(Viewport->ID);
+	ImGui::SetNextWindowPos(Viewport->GetWorkCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
 
-	const bool bVisible = ImGui::BeginPopupModal(Modal_NewCanvasName, NULL, ImGuiWindowFlags_AlwaysAutoResize);
+	const bool bVisible = ImGui::BeginPopupModal(Modal_NewCanvasName, NULL, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove);
 	if (bVisible)
 	{
 		if (ImGui::IsWindowAppearing())

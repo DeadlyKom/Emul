@@ -1410,6 +1410,17 @@ bool SCanvas::IsActiveCanvas() const
 	return ActiveCanvas.lock().get() == this;
 }
 
+std::shared_ptr<SCanvas> SCanvas::GetActiveCanvas()
+{
+	const std::shared_ptr<SCanvas> Canvas = ActiveCanvas.lock();
+	return Canvas && Canvas->IsOpen() ? Canvas : nullptr;
+}
+
+const FImage* SCanvas::GetPreviewImage() const
+{
+	return ZXColorView && ZXColorView->Image.IsValid() ? &ZXColorView->Image : nullptr;
+}
+
 void SCanvas::Render()
 {
 	SWindow::Render();

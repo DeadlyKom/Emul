@@ -42,6 +42,7 @@ private:
 	FImageHandle ImageEyedropper;
 	FImageHandle ImagePaintBucket;
 	FImageHandle ImageInvert;
+	FImageHandle ImagePreview;
 
 	EToolMode::Type ToolMode[2];
 };

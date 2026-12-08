@@ -62,6 +62,8 @@ public:
 	EImageFormat GetImageFormat() const { return ImageFormat; }
 	bool HasTimeline() const;
 	bool IsActiveCanvas() const;
+	static std::shared_ptr<SCanvas> GetActiveCanvas();
+	const FImage* GetPreviewImage() const;
 	bool IsIPMMode() const { return !(OptionsFlags[0] & FCanvasOptionsFlags::Source); }
 	int32_t GetSelectedFrameIndex() const { return SelectedSpritesFrame; }
 	CodeGenerator::FResult BuildCodeGenerationResult(const CodeGenerator::FOptions& Options, const std::string& LabelName, const CodeGenerator::FProgressInfo* Progress = nullptr);

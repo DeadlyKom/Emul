@@ -52,6 +52,7 @@ void SToolBar::Initialize(const std::vector<std::any>& Args)
 	ImageEyedropper = FImageBase::LoadImageFromResource(IDB_EYEDROPPER, TEXT("PNG")).Handle;
 	ImagePaintBucket = FImageBase::LoadImageFromResource(IDB_PAINTBUCKET, TEXT("PNG")).Handle;
 	ImageInvert = FImageBase::LoadImageFromResource(IDB_INVERT, TEXT("PNG")).Handle;
+	ImagePreview = FImageBase::LoadImageFromResource(IDB_PREVIEW, TEXT("PNG")).Handle;
 }
 
 void SToolBar::Render()
@@ -75,16 +76,19 @@ void SToolBar::Render()
 		const float ButtonHeight = 32.0f + FramePadding.y * 2.0f;
 		const float PanelHeight = PanelPadding.y * 2.0f + ButtonHeight * 6.0f + ItemSpacing.y * 5.0f;
 
+		// Reserve the bottom row for Preview so it cannot overlap the drawing tools.
+		const float PreviewY = ImMax(0.0f, ImGui::GetWindowHeight() - PanelPadding.y - ButtonHeight);
+		const float ToolsHeight = ImClamp(PreviewY - ItemSpacing.y, 4.0f, PanelHeight);
+
 		ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, PanelPadding);
 		ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, FramePadding);
 		ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ItemSpacing);
-		ImGui::BeginChild("##Tools", ImVec2(0.0f, PanelHeight), ImGuiChildFlags_AlwaysUseWindowPadding, PanelFlags);
 
 		// Include the editor padding to the right of the docked panel.
 		const ImGuiViewport* Viewport = ImGui::GetWindowViewport();
 		const float VisibleWidth = Viewport->Pos.x + Viewport->Size.x - ImGui::GetWindowPos().x;
 		const float PanelWidth = ImGui::GetWindowWidth();
-		auto ButtonLambda = [VisibleWidth, PanelWidth](const char* ID, FImageHandle ImageHandle, bool bSelectedCondition) -> bool
+		auto ButtonLambda = [VisibleWidth, PanelWidth](const char* ID, const char* Tooltip, FImageHandle ImageHandle, bool bSelectedCondition) -> bool
 		{
 			FImageBase& Images = FImageBase::Get();
 			FImage& Image = Images.GetImage(ImageHandle);
@@ -101,45 +105,38 @@ void SToolBar::Render()
 			const float ButtonWidth = Image.Size.x + ImGui::GetStyle().FramePadding.x * 2.0f;
 			const float ButtonOffsetX = ImClamp((VisibleWidth - ButtonWidth) * 0.5f, 0.0f, ImMax(0.0f, PanelWidth - ButtonWidth));
 			ImGui::SetCursorPosX(ButtonOffsetX);
-			return ImGui::ImageButton(ID, Image.ShaderResourceView, Image.Size, ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f), BackgroundColor, bSelectedCondition ? SelectedColor : TintColor);
+			const bool bPressed = ImGui::ImageButton(ID, Image.ShaderResourceView, Image.Size, ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f), BackgroundColor, bSelectedCondition ? SelectedColor : TintColor);
+			ImGui::SetItemTooltip("%s", Tooltip);
+			return bPressed;
 		};
 
-		if (ButtonLambda("Tools##RectangleMarquee", ImageRectangleMarquee, IsEqualToolMode(EToolMode::RectangleMarquee)))
+		ImGui::BeginChild("##Tools", ImVec2(0.0f, ToolsHeight), ImGuiChildFlags_AlwaysUseWindowPadding, PanelFlags);
+
+		if (ButtonLambda("Tools##RectangleMarquee", "Rectangle Marquee", ImageRectangleMarquee, IsEqualToolMode(EToolMode::RectangleMarquee)))
 		{
 			SetToolMode(EToolMode::RectangleMarquee, true);
 		}
-		if (ButtonLambda("Tools##Pencil", ImagePencil, IsEqualToolMode(EToolMode::Pencil)))
+		if (ButtonLambda("Tools##Pencil", "Pencil", ImagePencil, IsEqualToolMode(EToolMode::Pencil)))
 		{
 			SetToolMode(EToolMode::Pencil, true);
 		}
-		if (ButtonLambda("Tools##Eraser", ImageEraser, IsEqualToolMode(EToolMode::Eraser)))
+		if (ButtonLambda("Tools##Eraser", "Eraser", ImageEraser, IsEqualToolMode(EToolMode::Eraser)))
 		{
 			SetToolMode(EToolMode::Eraser, true);
 		}
-		if (ButtonLambda("Tools##Eyedropper", ImageEyedropper, IsEqualToolMode(EToolMode::Eyedropper)))
+		if (ButtonLambda("Tools##Eyedropper", "Eyedropper", ImageEyedropper, IsEqualToolMode(EToolMode::Eyedropper)))
 		{
 			SetToolMode(EToolMode::Eyedropper, true);
 		}
-		if (ButtonLambda("Tools##PaintBucket", ImagePaintBucket, IsEqualToolMode(EToolMode::PaintBucket)))
+		if (ButtonLambda("Tools##PaintBucket", "Paint Bucket", ImagePaintBucket, IsEqualToolMode(EToolMode::PaintBucket)))
 		{
 			SetToolMode(EToolMode::PaintBucket, true);
 		}
 
-		bool bInvertEnabled = false;
-		if (const std::shared_ptr<SViewerBase> Parent = GetParent())
-		{
-			for (const std::shared_ptr<SWindow>& Window : Parent->GetWindows(NAME_Canvas))
-			{
-				const std::shared_ptr<SCanvas> Canvas = std::dynamic_pointer_cast<SCanvas>(Window);
-				if (Canvas && Canvas->IsOpen() && Canvas->IsActiveCanvas())
-				{
-					bInvertEnabled = Canvas->IsIPMMode();
-					break;
-				}
-			}
-		}
-		ImGui::BeginDisabled(!bInvertEnabled);
-		if (ButtonLambda("Tools##Invert", ImageInvert, IsEqualToolMode(EToolMode::Invert)))
+		// Check whether the active canvas supports Invert.
+		const std::shared_ptr<SCanvas> Canvas = SCanvas::GetActiveCanvas();
+		ImGui::BeginDisabled(!Canvas || !Canvas->IsIPMMode());
+		if (ButtonLambda("Tools##Invert", "Invert", ImageInvert, IsEqualToolMode(EToolMode::Invert)))
 		{
 			SetToolMode(EToolMode::Invert, true);
 		}
@@ -153,6 +150,30 @@ void SToolBar::Render()
 		//ImGui::Text("%i, %i", ToolMode[0], ToolMode[1]);
 
 		ImGui::EndChild();
+
+		// Draw the Preview button once its icon has loaded.
+		if (ImagePreview.IsValid())
+		{
+			const std::shared_ptr<SViewerBase> Parent = GetParent();
+			const std::shared_ptr<SWindow> Preview = Parent ? Parent->GetWindow(NAME_SpritePreview) : nullptr;
+			const bool bPreviewOpen = Preview && Preview->IsOpen();
+			ImGui::SetCursorPosY(PreviewY);
+			// Allow closing an open preview even when there is no active canvas.
+			ImGui::BeginDisabled(!Preview || (!bPreviewOpen && !Canvas));
+			if (ButtonLambda("Tools##Preview", "Preview", ImagePreview, bPreviewOpen))
+			{
+				if (bPreviewOpen)
+				{
+					Preview->Close();
+				}
+				else
+				{
+					Preview->Open();
+				}
+			}
+			ImGui::EndDisabled();
+		}
+
 		ImGui::PopStyleVar(3);
 	}
 	ImGui::End();

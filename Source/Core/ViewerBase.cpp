@@ -105,14 +105,24 @@ void SViewerBase::Render()
 		ImGui::End();
 	}
 
+	// Draw the preview after the canvases have updated their images and focus.
+	const std::shared_ptr<SWindow> Preview = GetWindow(NAME_SpritePreview);
 	for (auto& Window : Windows | std::views::values | std::views::join)
 	{
+		if (Window == Preview)
+		{
+			continue;
+		}
 		Window->Render();
 		if (Window->NeedDock())
 		{
 			Window->ResetDock();
 			ImGui::DockBuilderDockWindow(Window->GetWindowName().c_str(), GetDockID(Window->GetDockSlot()));
 		}
+	}
+	if (Preview)
+	{
+		Preview->Render();
 	}
 }
 
@@ -163,9 +173,10 @@ std::shared_ptr<SWindow> SViewerBase::GetWindow(EName::Type WindowType, const st
 		return {};
 	}
 
+	// Match the first window of this type when no name is supplied.
 	for (const std::shared_ptr<SWindow>& Window : It->second)
 	{
-		if (Window && Window->GetWindowWName() == WindowName)
+		if (Window && (WindowName.empty() || Window->GetWindowWName() == WindowName))
 		{
 			return Window;
 		}
