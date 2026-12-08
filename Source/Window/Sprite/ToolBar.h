@@ -14,6 +14,7 @@ namespace EToolMode
 		Eraser,					// IDB_ERASER
 		Eyedropper,				// IDB_EYEDROPPER
 		PaintBucket,			// IDB_PAINTBUCKET
+		Invert,					// IDB_INVERT
 	};
 }
 

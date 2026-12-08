@@ -16,6 +16,7 @@ namespace EFrameMode { enum Type; }
 enum class EImageFormat;
 struct FSprite;
 struct FKeyframes;
+struct FInvertStrokeAction;
 
 namespace FCanvasOptionsFlags
 {
@@ -104,6 +105,9 @@ private:
 	void Reset_RectangleMarquee();
 	void Handler_RectangleMarquee();
 	void Handler_Pencil();
+	void Handler_Invert();
+	void InvertStrokeCell(int32_t CellX, int32_t CellY);
+	void ResetInvertStroke();
 	void Handler_Eyedropper();
 
 	bool SaveSource(const std::filesystem::path& SavePath, const std::filesystem::path& SaveName);
@@ -205,6 +209,8 @@ private:
 	bool bOpenPopupMenu;
 	bool bMouseInsideMarquee;
 	bool bFroceRebuiltSpriteFrame;
+	bool bInvertInk;
+	bool bInvertPaper;
 	bool bOpenFrameInversionPopup;
 	bool bInvertFramePixels;
 	bool bInvertFrameAttributes;
@@ -273,4 +279,7 @@ private:
 	// Undo/Redo
 	Undo::FQueue UndoQueue;
 	size_t PixelStrokeBegin;
+	std::shared_ptr<FInvertStrokeAction> InvertStrokeAction;
+	ImVec2 LastInvertPosition = ImVec2(-1.0f, -1.0f);
+	bool bInvertStrokeInsideCanvas = false;
 };

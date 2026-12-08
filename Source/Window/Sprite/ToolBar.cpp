@@ -136,8 +136,16 @@ void SToolBar::Render()
 			}
 		}
 		ImGui::BeginDisabled(!bInvertEnabled);
-		ButtonLambda("Tools##Invert", ImageInvert, true, AvailWidth);
+		if (ButtonLambda("Tools##Invert", ImageInvert, IsEqualToolMode(EToolMode::Invert), AvailWidth))
+		{
+			SetToolMode(EToolMode::Invert, true);
+		}
 		ImGui::EndDisabled();
+
+		if (IsEqualToolMode(EToolMode::Invert) && ImGui::Shortcut(ImGuiKey_Escape, ImGuiInputFlags_RouteFocused))
+		{
+			SetToolMode(EToolMode::None, true);
+		}
 
 		//ImGui::Text("%i, %i", ToolMode[0], ToolMode[1]);
 

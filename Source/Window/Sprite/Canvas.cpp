@@ -194,6 +194,28 @@ struct FSourceZXApplyAction : Undo::FContinuousMarkerAction
 	}
 };
 
+struct FInvertStrokeAction : Undo::FContinuousMarkerAction
+{
+	struct FCell
+	{
+		ImRect Rect;
+		bool bInvertPixels;
+		bool bInvertAttributes;
+	};
+
+	std::vector<FCell> Cells;
+	std::function<void(const FCell&)> Invert;
+
+	void Execute() override
+	{
+		// Each cell inversion is self-inverse, including repeated visits in the same stroke.
+		for (const FCell& Cell : Cells)
+		{
+			Invert(Cell);
+		}
+	}
+};
+
 namespace
 {
 	static const wchar_t* ThisWindowName = L"Canvas";
@@ -403,6 +425,8 @@ SCanvas::SCanvas(EFont::Type _FontName, const std::wstring& Name, const std::fil
 	, bOpenPopupMenu(false)
 	, bMouseInsideMarquee(false)
 	, bFroceRebuiltSpriteFrame(false)
+	, bInvertInk(true)
+	, bInvertPaper(true)
 	, bOpenFrameInversionPopup(false)
 	, bInvertFramePixels(true)
 	, bInvertFrameAttributes(true)
@@ -1100,6 +1124,7 @@ bool SCanvas::ReloadFromSource()
 	{
 		UndoQueue.EndContinuous();
 	}
+	ResetInvertStroke();
 	UndoQueue.Clear();
 	bPlay = false;
 	bSourceDirty = false;
@@ -1324,6 +1349,21 @@ void SCanvas::Render()
 		const bool bInkEnabled = ZXColorView->InkData.size() > 0;
 		const bool bPaperEnabled = ZXColorView->AttributeData.size() > 0;
 		const bool bMaskEnabled = ZXColorView->MaskData.size() > 0;
+
+		if (!bSource && IsEqualToolMode(EToolMode::Invert))
+		{
+			ImGui::PushID("Invert");
+			if (UI::Button("I", bInvertInk, { WidthInk, WidthInk }))
+			{
+				bInvertInk = !bInvertInk;
+			}
+			ImGui::SameLine();
+			if (UI::Button("P", bInvertPaper, { WidthPaper, WidthPaper }))
+			{
+				bInvertPaper = !bInvertPaper;
+			}
+			ImGui::PopID();
+		}
 
 		ImGui::SameLine(StartButtons);
 		if (UI::Button("*", bDirty, { WidthDirty, WidthDirty }))
@@ -2299,6 +2339,11 @@ void SCanvas::SetToolMode(EToolMode::Type NewToolMode, bool bForce /*= true*/, b
 		ToolMode[1] = EToolMode::None;
 	}
 
+	if (PreviousToolMode == EToolMode::Invert && ToolMode[0] != EToolMode::Invert)
+	{
+		ResetInvertStroke();
+	}
+
 	if (PreviousToolMode != ToolMode[0] && ToolMode[0] == EToolMode::None)
 	{
 		Reset_RectangleMarquee();
@@ -2317,9 +2362,16 @@ void SCanvas::SetToolMode(EToolMode::Type NewToolMode, bool bForce /*= true*/, b
 void SCanvas::ApplyToolMode()
 {
 	ImGuiContext& Context = *ImGui::GetCurrentContext();
+	if (ToolMode[0] == EToolMode::Invert &&
+		(!Context.IO.MouseDown[ImGuiMouseButton_Left] || !IsIPMMode() || bFroceRebuiltSpriteFrame))
+	{
+		ResetInvertStroke();
+	}
+
 	ImGuiWindow* Window = Context.WheelingWindow ? Context.WheelingWindow : Context.HoveredWindow;
 	if (!Window || Window->Collapsed || Window->ID != CanvasID)
 	{
+		bInvertStrokeInsideCanvas = false;
 		return;
 	}
 
@@ -2345,6 +2397,10 @@ void SCanvas::ApplyToolMode()
 		Handler_Eyedropper();
 		break;
 	case EToolMode::PaintBucket:
+		break;
+	case EToolMode::Invert:
+		ZXColorView->bCursorEnable = false;
+		Handler_Invert();
 		break;
 	}
 }
@@ -2441,11 +2497,13 @@ void SCanvas::Imput_Delete()
 
 void SCanvas::Imput_Undo()
 {
+	ResetInvertStroke();
 	UndoQueue.Undo();
 }
 
 void SCanvas::Imput_Redo()
 {
+	ResetInvertStroke();
 	UndoQueue.Redo();
 }
 
@@ -2799,6 +2857,138 @@ void SCanvas::Handler_Pencil()
 	const float X = FMath::Clamp((float)FMath::FloorToInt32(ZXColorView->CursorPosition.x), 0.0f, (float)Width - 1);
 	const float Y = FMath::Clamp((float)FMath::FloorToInt32(ZXColorView->CursorPosition.y), 0.0f, (float)Height - 1);
 	Set_PixelToCanvas({ X, Y }, ButtonIndex);
+}
+
+void SCanvas::Handler_Invert()
+{
+	if (!IsIPMMode() || bFroceRebuiltSpriteFrame || !ImGui::GetIO().MouseDown[ImGuiMouseButton_Left])
+	{
+		return;
+	}
+
+	const bool bNewStroke = ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+	if (bNewStroke)
+	{
+		ResetInvertStroke();
+	}
+	else if (LastInvertPosition.x < 0.0f)
+	{
+		return;
+	}
+
+	const int32_t CellsX = Width >> 3;
+	const int32_t CellsY = Height >> 3;
+	const ImVec2 Pixel = ZXColorView->CursorPosition;
+	if (!ImRect(0.0f, 0.0f, float(CellsX * 8), float(CellsY * 8)).Contains(Pixel))
+	{
+		bInvertStrokeInsideCanvas = false;
+		return;
+	}
+
+	const int32_t TargetX = int32_t(Pixel.x) >> 3;
+	const int32_t TargetY = int32_t(Pixel.y) >> 3;
+	if (bNewStroke)
+	{
+		InvertStrokeCell(TargetX, TargetY);
+	}
+	else
+	{
+		int32_t CellX = int32_t(LastInvertPosition.x) >> 3;
+		int32_t CellY = int32_t(LastInvertPosition.y) >> 3;
+		if (!bInvertStrokeInsideCanvas)
+		{
+			// Resume at the re-entry cell without drawing across the area outside the Canvas.
+			if (CellX != TargetX || CellY != TargetY)
+			{
+				InvertStrokeCell(TargetX, TargetY);
+			}
+		}
+		else
+		{
+			// Visit cell boundaries in the order crossed by the pointer segment.
+			const float DeltaX = Pixel.x - LastInvertPosition.x;
+			const float DeltaY = Pixel.y - LastInvertPosition.y;
+			const int32_t StepX = TargetX > CellX ? 1 : -1;
+			const int32_t StepY = TargetY > CellY ? 1 : -1;
+			while (CellX != TargetX || CellY != TargetY)
+			{
+				const float NextX = CellX == TargetX ? FLT_MAX :
+					(float((CellX + (StepX > 0)) * 8) - LastInvertPosition.x) / DeltaX;
+				const float NextY = CellY == TargetY ? FLT_MAX :
+					(float((CellY + (StepY > 0)) * 8) - LastInvertPosition.y) / DeltaY;
+				if (NextX <= NextY)
+				{
+					CellX += StepX;
+				}
+				if (NextY <= NextX)
+				{
+					CellY += StepY;
+				}
+				InvertStrokeCell(CellX, CellY);
+			}
+		}
+	}
+	LastInvertPosition = Pixel;
+	bInvertStrokeInsideCanvas = true;
+}
+
+void SCanvas::ResetInvertStroke()
+{
+	LastInvertPosition = ImVec2(-1.0f, -1.0f);
+	bInvertStrokeInsideCanvas = false;
+	InvertStrokeAction.reset();
+}
+
+void SCanvas::InvertStrokeCell(int32_t CellX, int32_t CellY)
+{
+	const int32_t CellsX = Width >> 3;
+	const size_t LastInkByte = size_t(CellY * 8 + 7) * CellsX + CellX;
+	const size_t AttributeByte = size_t(CellY) * CellsX + CellX;
+	const bool bInvertPixels = bInvertInk && LastInkByte < ZXColorView->InkData.size();
+	bool bInvertAttributes = false;
+	if (bInvertPaper && AttributeByte < ZXColorView->AttributeData.size())
+	{
+		const uint8_t Attribute = ZXColorView->AttributeData[AttributeByte];
+		bInvertAttributes = (Attribute & 0x07) != ((Attribute >> 3) & 0x07);
+	}
+	if (!bInvertPixels && !bInvertAttributes)
+	{
+		return;
+	}
+
+	const ImRect Rect(float(CellX * 8), float(CellY * 8), float((CellX + 1) * 8), float((CellY + 1) * 8));
+	const FInvertStrokeAction::FCell Cell = { Rect, bInvertPixels, bInvertAttributes };
+	if (InvertStrokeAction)
+	{
+		InvertStrokeAction->Cells.push_back(Cell);
+		InvertStrokeAction->Invert(Cell);
+		return;
+	}
+
+	// Record the entire stroke as a single Undo and Redo step.
+	auto Action = std::make_shared<FInvertStrokeAction>();
+	Action->Cells.push_back(Cell);
+	Action->Invert = [this, Frame = SelectedSpritesFrame, CanvasWidth = Width, CanvasHeight = Height,
+		Generation = ZXDataGeneration](const FInvertStrokeAction::FCell& InvertCell)
+	{
+		if (SelectedSpritesFrame != Frame || Width != CanvasWidth || Height != CanvasHeight ||
+			ZXDataGeneration != Generation || bFroceRebuiltSpriteFrame)
+		{
+			return;
+		}
+		InvertZXDataInRect(ZXColorView->InkData, ZXColorView->AttributeData,
+			InvertCell.Rect, InvertCell.bInvertPixels, InvertCell.bInvertAttributes);
+		bIPMDirty = true;
+		bNeedConvertZXToCanvas = true;
+		bRefreshCanvas = true;
+	};
+
+	if (UndoQueue.IsContinuous())
+	{
+		UndoQueue.EndContinuous();
+	}
+	UndoQueue.SetWithUndo(Action);
+	InvertStrokeAction = Action;
 }
 
 void SCanvas::Handler_Eyedropper()
@@ -3730,6 +3920,7 @@ void SCanvas::RebuildCanvasFromAseprite(int32_t Frame /*= 0*/)
 
 	if (bRebuildFrame)
 	{
+		ResetInvertStroke();
 		// Invalidate merge snapshots when another frame or layer state is loaded.
 		++ZXDataGeneration;
 		UI::QuantizeToZX(AsepriteSprite->Frames[Frame].data(), Width, Height, 4, ZXColorView->IndexedData, TransparentColor);
