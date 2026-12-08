@@ -1373,13 +1373,13 @@ void SCanvas::SetupHotKeys()
 
 		{ ImGuiMod_Ctrl | ImGuiKey_A,					ImGuiInputFlags_Repeat,	std::bind(&ThisClass::Imput_SelectAll,						Self)	},	// (ctrl + A)
 		{ ImGuiMod_Ctrl | ImGuiKey_C,					ImGuiInputFlags_None,	std::bind(&ThisClass::Imput_Copy,							Self)	},	// (ctrl + C)
-		{ ImGuiMod_Ctrl | ImGuiKey_V,					ImGuiInputFlags_Repeat,	std::bind(&ThisClass::Imput_Paste,							Self)	},	// (ctrl + V)
 		{ ImGuiMod_Ctrl | ImGuiKey_X,					ImGuiInputFlags_None,	std::bind(&ThisClass::Imput_Cut,							Self)	},	// (ctrl + X)
 		{ ImGuiKey_Delete,								ImGuiInputFlags_None,	std::bind(&ThisClass::Imput_Delete,							Self)	},	// (delete)
 		{ ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_Z,	ImGuiInputFlags_Repeat,	std::bind(&ThisClass::Imput_Redo,							Self)	},	// (ctrl + shift + Z)
 
 		// global
 		{ ImGuiKey_F,									ImGuiInputFlags_RouteGlobal | ImGuiInputFlags_RouteUnlessBgFocused,	std::bind(&ThisClass::Imput_Fill,			Self)	},	// (F)
+		{ ImGuiMod_Ctrl | ImGuiKey_V,					ImGuiInputFlags_RouteGlobal | ImGuiInputFlags_RouteUnlessBgFocused,	std::bind(&ThisClass::Imput_Paste,							Self)	},	// (ctrl + V)
 		{ ImGuiMod_Ctrl | ImGuiKey_S,					ImGuiInputFlags_Repeat | ImGuiInputFlags_RouteGlobal,	std::bind(&ThisClass::Imput_Save,							Self)	},	// (ctrl + S)
 		{ ImGuiKey_Comma,								ImGuiInputFlags_Repeat | ImGuiInputFlags_RouteGlobal,	std::bind(&ThisClass::Imput_PreviousFrame,					Self)	},	// (<)
 		{ ImGuiKey_Enter,								ImGuiInputFlags_Repeat | ImGuiInputFlags_RouteGlobal,	std::bind(&ThisClass::Imput_Play,							Self)	},	// (Enter)
