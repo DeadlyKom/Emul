@@ -17,6 +17,9 @@ enum class EImageFormat;
 struct FSprite;
 struct FKeyframes;
 struct FInvertStrokeAction;
+struct FFloatingPaste;
+struct FSourceZXApplyAction;
+struct FSourceCanvasEditAction;
 
 namespace FCanvasOptionsFlags
 {
@@ -88,9 +91,16 @@ private:
 	void ApplyToolMode();
 
 	void Imput_SelectAll();
-	void Imput_Copy() {}
+	void Imput_Copy() { CopySelectionToClipboard(false); }
 	void Imput_Paste();
-	void Imput_Cut() {}
+	void HandleFloatingPaste();
+	void UpdateFloatingPastePreview();
+	void DrawZXCanvasImage(const std::vector<uint8_t>& InkData, const std::vector<uint8_t>& AttributeData, const std::vector<uint8_t>& MaskData);
+	void FinishFloatingPaste(bool bApply);
+	void Imput_Cut() { CopySelectionToClipboard(true); }
+	void CopySelectionToClipboard(bool bCut);
+	void CommitZXCanvasEdit(const std::shared_ptr<FSourceZXApplyAction>& Action);
+	void CommitSourceCanvasEdit(const std::shared_ptr<FSourceCanvasEditAction>& Action);
 	void Imput_Delete();
 	void Imput_Undo();
 	void Imput_Redo();
@@ -221,6 +231,7 @@ private:
 	uint64_t ZXDataGeneration;
 	bool bSourceZXPreviewActive;
 	std::shared_ptr<struct FSourceZXDiff> SourceZXDiff;
+	std::shared_ptr<FFloatingPaste> FloatingPaste;
 
 	// popup menu 'New Sprite'
 	bool bRoundingToMultipleEight;

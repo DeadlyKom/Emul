@@ -194,6 +194,173 @@ struct FSourceZXApplyAction : Undo::FContinuousMarkerAction
 	}
 };
 
+struct FSourceCanvasEditAction : Undo::FContinuousMarkerAction
+{
+	std::vector<uint8_t> IndexedData;
+	std::function<void(std::vector<uint8_t>&)> Swap;
+
+	void Execute() override
+	{
+		Swap(IndexedData);
+	}
+};
+
+struct FFloatingPaste
+{
+	std::vector<uint8_t> IndexedData;
+	std::vector<FClipboardZXPixel> NativePixels;
+	POINT SourceOrigin;
+	uint32_t ZXPlanes;
+	bool bSource;
+	int32_t Width;
+	int32_t Height;
+	int32_t CanvasWidth;
+	int32_t CanvasHeight;
+	int32_t Frame;
+	uint64_t Generation;
+	ImVec2 Position;
+	ImVec2 DragOffset;
+	bool bDragging = false;
+	std::shared_ptr<FSourceZXApplyAction> Preview;
+	std::shared_ptr<FSourceCanvasEditAction> SourcePreview;
+
+	ImVec2 GetEditableSize() const
+	{
+		return ImVec2(static_cast<float>(bSource ? CanvasWidth : (CanvasWidth & ~7)),
+			static_cast<float>(bSource ? CanvasHeight : (CanvasHeight & ~7)));
+	}
+
+	ImRect GetRect() const
+	{
+		return ImRect(Position, Position + ImVec2(static_cast<float>(Width), static_cast<float>(Height)));
+	}
+
+	ImRect GetClippedRect() const
+	{
+		ImRect Rect = GetRect();
+		Rect.ClipWith(ImRect(ImVec2(), GetEditableSize()));
+		return Rect;
+	}
+
+	void ResetPreview()
+	{
+		Preview.reset();
+		SourcePreview.reset();
+	}
+
+	ImVec2 ClampPosition(const ImVec2& NewPosition) const
+	{
+		const ImVec2 Limit = GetEditableSize() - ImVec2(static_cast<float>(Width), static_cast<float>(Height));
+		return ImClamp(NewPosition, ImMin(ImVec2(), Limit), ImMax(ImVec2(), Limit));
+	}
+
+	ImVec2 ClampDraggedPosition(const ImVec2& NewPosition) const
+	{
+		// Allow overhang while keeping at least one pixel on each axis inside the canvas.
+		const ImVec2 Pixel(1.0f, 1.0f);
+		const ImVec2 FragmentSize(static_cast<float>(Width), static_cast<float>(Height));
+		return ImClamp(NewPosition, Pixel - FragmentSize, GetEditableSize() - Pixel);
+	}
+};
+
+static void ApplyNativeZXClipboardBlock(const FFloatingPaste& Paste, const ImRect& Rect, FSourceZXApplyAction& Preview)
+{
+	// Calculate the clipped destination and the source offset for pixel-exact writes.
+	const int32_t Left = static_cast<int32_t>(Paste.Position.x);
+	const int32_t Top = static_cast<int32_t>(Paste.Position.y);
+	const int32_t MinX = static_cast<int32_t>(Rect.Min.x);
+	const int32_t MinY = static_cast<int32_t>(Rect.Min.y);
+	const int32_t MaxX = static_cast<int32_t>(Rect.Max.x);
+	const int32_t MaxY = static_cast<int32_t>(Rect.Max.y);
+	const int32_t RowBytes = Paste.CanvasWidth >> 3;
+	const bool bWriteInk = (Paste.ZXPlanes & FCanvasOptionsFlags::Ink) != 0;
+	const bool bWriteMask = (Paste.ZXPlanes & FCanvasOptionsFlags::Mask) != 0;
+	const auto& Pixels = Paste.NativePixels;
+
+	// Overlay the copied planes through the source mask.
+	if (bWriteInk || bWriteMask)
+	{
+		for (int32_t Y = MinY; Y < MaxY; ++Y)
+		{
+			const size_t SourceRow = static_cast<size_t>(Y - Top) * Paste.Width;
+			const size_t DestinationRow = static_cast<size_t>(Y) * RowBytes;
+			for (int32_t X = MinX; X < MaxX; ++X)
+			{
+				const FClipboardZXPixel& Pixel = Pixels[SourceRow + (X - Left)];
+				// Leave the destination pixel and mask unchanged under transparent source pixels.
+				if (bWriteMask && !Pixel.Mask)
+				{
+					continue;
+				}
+
+				const size_t Offset = DestinationRow + (X >> 3);
+				const uint8_t Bit = static_cast<uint8_t>(1 << (7 - (X & 7)));
+				if (bWriteInk)
+				{
+					Preview.InkData[Offset] = (Preview.InkData[Offset] & ~Bit) | (Pixel.Ink ? Bit : 0);
+				}
+				if (bWriteMask)
+				{
+					Preview.MaskData[Offset] |= Bit;
+				}
+			}
+		}
+	}
+
+	// Update the destination attributes only when P was selected during copy.
+	if ((Paste.ZXPlanes & FCanvasOptionsFlags::Attribute) == 0)
+	{
+		return;
+	}
+
+	// Preserve the source 8x8 grid phase even when the selection began mid-cell.
+	const int32_t SourcePhaseX = static_cast<int32_t>(Paste.SourceOrigin.x & 7);
+	const int32_t SourcePhaseY = static_cast<int32_t>(Paste.SourceOrigin.y & 7);
+	for (int32_t CellY = MinY & ~7; CellY < MaxY; CellY += 8)
+	{
+		const int32_t CellBottom = ImMin(CellY + 8, MaxY);
+		for (int32_t CellX = MinX & ~7; CellX < MaxX; CellX += 8)
+		{
+			const int32_t CellRight = ImMin(CellX + 8, MaxX);
+			const size_t Offset = static_cast<size_t>(CellY >> 3) * RowBytes + (CellX >> 3);
+			int32_t LargestOverlap = 0;
+
+			// Compare opaque overlaps in top-to-bottom, left-to-right order to settle ties.
+			for (int32_t Y = ImMax(CellY, MinY); Y < CellBottom;)
+			{
+				const int32_t SourceY = Y - Top;
+				const int32_t NextY = ImMin(CellBottom, Y + 8 - ((SourceY + SourcePhaseY) & 7));
+				for (int32_t X = ImMax(CellX, MinX); X < CellRight;)
+				{
+					const int32_t SourceX = X - Left;
+					const int32_t NextX = ImMin(CellRight, X + 8 - ((SourceX + SourcePhaseX) & 7));
+					int32_t Overlap = (NextX - X) * (NextY - Y);
+					if (bWriteMask)
+					{
+						// Count only source pixels that actually cover the destination.
+						Overlap = 0;
+						for (int32_t PixelY = Y; PixelY < NextY; ++PixelY)
+						{
+							const size_t SourceRow = static_cast<size_t>(PixelY - Top) * Paste.Width;
+							for (int32_t PixelX = X; PixelX < NextX; ++PixelX)
+							{
+								Overlap += Pixels[SourceRow + (PixelX - Left)].Mask != 0;
+							}
+						}
+					}
+					if (Overlap > LargestOverlap)
+					{
+						LargestOverlap = Overlap;
+						Preview.AttributeData[Offset] = Pixels[static_cast<size_t>(SourceY) * Paste.Width + SourceX].Attribute;
+					}
+					X = NextX;
+				}
+				Y = NextY;
+			}
+		}
+	}
+}
+
 struct FInvertStrokeAction : Undo::FContinuousMarkerAction
 {
 	struct FCell
@@ -1172,9 +1339,9 @@ void SCanvas::SetupHotKeys()
 		{ ImGuiKey_I,									ImGuiInputFlags_Repeat,	std::bind(&ThisClass::Imput_SetToolMode_Eyedropper,			Self)	},	//
 
 		{ ImGuiMod_Ctrl | ImGuiKey_A,					ImGuiInputFlags_Repeat,	std::bind(&ThisClass::Imput_SelectAll,						Self)	},	// (ctrl + A)
-		{ ImGuiMod_Ctrl | ImGuiKey_C,					ImGuiInputFlags_Repeat,	std::bind(&ThisClass::Imput_Copy,							Self)	},	// (ctrl + C)
+		{ ImGuiMod_Ctrl | ImGuiKey_C,					ImGuiInputFlags_None,	std::bind(&ThisClass::Imput_Copy,							Self)	},	// (ctrl + C)
 		{ ImGuiMod_Ctrl | ImGuiKey_V,					ImGuiInputFlags_Repeat,	std::bind(&ThisClass::Imput_Paste,							Self)	},	// (ctrl + V)
-		{ ImGuiMod_Ctrl | ImGuiKey_X,					ImGuiInputFlags_Repeat,	std::bind(&ThisClass::Imput_Cut,							Self)	},	// (ctrl + X)
+		{ ImGuiMod_Ctrl | ImGuiKey_X,					ImGuiInputFlags_None,	std::bind(&ThisClass::Imput_Cut,							Self)	},	// (ctrl + X)
 		{ ImGuiKey_Delete,								ImGuiInputFlags_Repeat,	std::bind(&ThisClass::Imput_Delete,							Self)	},	// (delete)
 		{ ImGuiMod_Ctrl | ImGuiKey_Z,					ImGuiInputFlags_Repeat,	std::bind(&ThisClass::Imput_Undo,							Self)	},	// (ctrl + Z)
 		{ ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_Z,	ImGuiInputFlags_Repeat,	std::bind(&ThisClass::Imput_Redo,							Self)	},	// (ctrl + shift + Z)
@@ -1245,9 +1412,22 @@ void SCanvas::Render()
 		RebuildCanvasFromAseprite(SelectedSpritesFrame);
 		bRefreshCanvas = false;
 		bSourceZXPreviewActive = false;
+		if (FloatingPaste)
+		{
+			FloatingPaste->ResetPreview();
+		}
 	}
 
-	const bool bNoMove = ToolMode[0] == EToolMode::RectangleMarquee;
+	// Cancel the placement when the backing frame or view changes.
+	if (FloatingPaste && (FloatingPaste->Frame != SelectedSpritesFrame ||
+		FloatingPaste->Generation != ZXDataGeneration ||
+		FloatingPaste->CanvasWidth != Width || FloatingPaste->CanvasHeight != Height ||
+		FloatingPaste->bSource != bSource || FrameMode != EFrameMode::None))
+	{
+		FinishFloatingPaste(false);
+	}
+
+	const bool bNoMove = ToolMode[0] == EToolMode::RectangleMarquee || FloatingPaste;
 	//const std::string Title = /*bDirty ? "* " + GetWindowName() : */GetWindowName();
 	//const std::string UniqueID = Title + "##" + GetWindowName();
 
@@ -1326,8 +1506,15 @@ void SCanvas::Render()
 
 		Input_HotKeys();
 		Input_Mouse();
-		ApplyToolMode();
-		Draw_PopupMenu();
+		if (FloatingPaste)
+		{
+			HandleFloatingPaste();
+		}
+		else
+		{
+			ApplyToolMode();
+			Draw_PopupMenu();
+		}
 		Draw_FrameInversionPopup();
 		Draw_SourceZXDiffPopup();
 
@@ -1488,8 +1675,21 @@ void SCanvas::Render()
 		ImGui::BeginChild("Child", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened, ImGuiWindowFlags_NoBringToFrontOnFocus);
 		CanvasID = ImGui::GetCurrentWindow()->ID;
 		// Update only the displayed image after the comparison controls have been processed.
-		UpdateSourceZXDiffPreview();
-		UI::Draw_ZXColorView(ZXColorView);
+		if (FloatingPaste && FloatingPaste->bSource != ((OptionsFlags[0] & FCanvasOptionsFlags::Source) != 0))
+		{
+			FinishFloatingPaste(false);
+		}
+		if (FloatingPaste)
+		{
+			UpdateFloatingPastePreview();
+		}
+		else
+		{
+			UpdateSourceZXDiffPreview();
+		}
+		// Keep the full outline visible until the floating paste is confirmed or cancelled.
+		const ImRect FloatingOutline = FloatingPaste ? FloatingPaste->GetRect() : ImRect();
+		UI::Draw_ZXColorView(ZXColorView, FloatingPaste ? &FloatingOutline : nullptr);
 		// Check that only the active canvas reports its zoom after fitting and drawing.
 		if (IsActiveCanvas())
 		{
@@ -2231,6 +2431,20 @@ void SCanvas::Input_HotKeys()
 		return;
 	}
 
+	// Route confirmation and cancellation to the floating paste before the canvas shortcuts.
+	if (FloatingPaste)
+	{
+		if (ImGui::Shortcut(ImGuiKey_Escape, ImGuiInputFlags_RouteFocused))
+		{
+			FinishFloatingPaste(false);
+		}
+		else if (ImGui::Shortcut(ImGuiKey_Enter, ImGuiInputFlags_RouteFocused))
+		{
+			FinishFloatingPaste(true);
+		}
+		return;
+	}
+
 	Shortcut::Handler(Hotkeys);
 
 	ImGuiContext& Context = *ImGui::GetCurrentContext();
@@ -2414,7 +2628,8 @@ void SCanvas::Imput_SelectAll()
 	}
 
 	ZXColorView->bVisibilityRectangleMarquee = true;
-	bRectangleMarqueeActive = true;
+	// Select All is complete immediately and does not start a mouse drag.
+	bRectangleMarqueeActive = false;
 
 	ImVec2 p1 = ImVec2();
 	ImVec2 p2 = ImVec2(ZXColorView->Image.Size.x, ZXColorView->Image.Size.y);
@@ -2431,29 +2646,481 @@ void SCanvas::Imput_SelectAll()
 	ZXColorView->RectangleMarqueeRect.Max = ImClamp(ZXColorView->RectangleMarqueeRect.Max, ImVec2(0, 0), ZXColorView->Image.Size);
 }
 
+void SCanvas::CopySelectionToClipboard(bool bCut)
+{
+	// Check for a visible selection on the current editable canvas.
+	if (!ZXColorView->bVisibilityRectangleMarquee || FrameMode != EFrameMode::None ||
+		Width <= 0 || Height <= 0)
+	{
+		return;
+	}
+
+	// Clip the selected pixels to the storage bounds of the active representation.
+	const bool bSource = OptionsFlags[0] & FCanvasOptionsFlags::Source;
+	const int32_t RowBytes = Width >> 3;
+	const int32_t CanvasWidth = bSource ? Width : Width & ~7;
+	const int32_t CanvasHeight = bSource ? Height : Height & ~7;
+	const ImRect& Selection = ZXColorView->RectangleMarqueeRect;
+	const int32_t Left = ImClamp(static_cast<int32_t>(floorf(Selection.Min.x)), 0, CanvasWidth);
+	const int32_t Top = ImClamp(static_cast<int32_t>(floorf(Selection.Min.y)), 0, CanvasHeight);
+	const int32_t Right = ImClamp(static_cast<int32_t>(ceilf(Selection.Max.x)), 0, CanvasWidth);
+	const int32_t Bottom = ImClamp(static_cast<int32_t>(ceilf(Selection.Max.y)), 0, CanvasHeight);
+	if (Left >= Right || Top >= Bottom)
+	{
+		return;
+	}
+
+	FRGBAImage Image(Right - Left, Bottom - Top);
+	Image.Data.resize(static_cast<size_t>(Image.Width) * Image.Height * 4);
+	std::vector<FClipboardZXPixel> NativePixels;
+	const uint32_t CopiedPlanes = bSource ? 0u : OptionsFlags[0] &
+		(FCanvasOptionsFlags::Ink | FCanvasOptionsFlags::Attribute | FCanvasOptionsFlags::Mask);
+	const bool bCopyMask = (CopiedPlanes & FCanvasOptionsFlags::Mask) != 0;
+	if (bSource)
+	{
+		const size_t PixelCount = static_cast<size_t>(Width) * Height;
+		if (ZXColorView->IndexedData.size() != PixelCount)
+		{
+			return;
+		}
+
+		// Copy the actual source colors when the clean Aseprite frame is visible.
+		const uint8_t* Pixels = nullptr;
+		if (!bSourceDirty && AsepriteSprite && AsepriteSprite->IsValid() &&
+			SelectedSpritesFrame >= 0 && SelectedSpritesFrame < static_cast<int32_t>(AsepriteSprite->Frames.size()))
+		{
+			const auto& Frame = AsepriteSprite->Frames[SelectedSpritesFrame];
+			if (Frame.size() == PixelCount * 4)
+			{
+				Pixels = Frame.data();
+			}
+		}
+
+		std::vector<uint32_t> RGBA;
+		if (!Pixels)
+		{
+			UI::ZXIndexColorToRGBA(RGBA, ZXColorView->IndexedData, Width, Height);
+			Pixels = reinterpret_cast<const uint8_t*>(RGBA.data());
+		}
+		for (int32_t Y = 0; Y < Image.Height; ++Y)
+		{
+			const size_t SourceOffset = (static_cast<size_t>(Top + Y) * Width + Left) * 4;
+			const size_t TargetOffset = static_cast<size_t>(Y) * Image.Width * 4;
+			memcpy(Image.Data.data() + TargetOffset, Pixels + SourceOffset, static_cast<size_t>(Image.Width) * 4);
+		}
+	}
+	else
+	{
+		// Check the planes required to encode the ZX image.
+		const size_t PixelSize = static_cast<size_t>(RowBytes) * CanvasHeight;
+		const size_t AttributeSize = static_cast<size_t>(RowBytes) * (CanvasHeight >> 3);
+		if (ZXColorView->InkData.size() < PixelSize || ZXColorView->AttributeData.size() < AttributeSize ||
+			(bCopyMask && ZXColorView->MaskData.size() < PixelSize))
+		{
+			return;
+		}
+
+		// Record the selected ZX planes and render a separate bitmap for other applications.
+		NativePixels.resize(Image.Data.size() / 4);
+		for (int32_t Y = Top; Y < Bottom; ++Y)
+		{
+			for (int32_t X = Left; X < Right; ++X)
+			{
+				const size_t ByteOffset = static_cast<size_t>(Y) * RowBytes + (X >> 3);
+				const uint8_t Bit = static_cast<uint8_t>(1 << (7 - (X & 7)));
+				const uint8_t Attribute = ZXColorView->AttributeData[static_cast<size_t>(Y >> 3) * RowBytes + (X >> 3)];
+				const uint8_t Bright = (Attribute & 0x40) >> 3;
+				const bool bInkPixel = (ZXColorView->InkData[ByteOffset] & Bit) != 0;
+				const bool bVisiblePixel = !bCopyMask || (ZXColorView->MaskData[ByteOffset] & Bit) != 0;
+				const uint8_t ColorBits = bInkPixel ? Attribute : (Attribute >> 3);
+				const uint32_t Color = UI::ZXSpectrumColorRGBA[(ColorBits & 7) | Bright];
+				const size_t TargetOffset = (static_cast<size_t>(Y - Top) * Image.Width + (X - Left)) * 4;
+				Image.Data[TargetOffset + 0] = static_cast<uint8_t>(COLOR_R(Color));
+				Image.Data[TargetOffset + 1] = static_cast<uint8_t>(COLOR_G(Color));
+				Image.Data[TargetOffset + 2] = static_cast<uint8_t>(COLOR_B(Color));
+				Image.Data[TargetOffset + 3] = bVisiblePixel ? 255 : 0;
+				FClipboardZXPixel& NativePixel = NativePixels[TargetOffset / 4];
+				NativePixel.Ink = (CopiedPlanes & FCanvasOptionsFlags::Ink) && bInkPixel;
+				NativePixel.Attribute = (CopiedPlanes & FCanvasOptionsFlags::Attribute) ? Attribute : 0;
+				NativePixel.Mask = bCopyMask && bVisiblePixel;
+			}
+		}
+	}
+
+	// Publish the block before changing any canvas data.
+	const HWND Owner = static_cast<HWND>(ImGui::GetMainViewport()->PlatformHandleRaw);
+	if (!Window::SetClipboardImage(Owner, Image, { POINT{ Left, Top }, CopiedPlanes }, NativePixels) || !bCut)
+	{
+		return;
+	}
+
+	// Clear the selected pixels without changing the attribute bytes shared with their neighbors.
+	const ImRect Rect(static_cast<float>(Left), static_cast<float>(Top), static_cast<float>(Right), static_cast<float>(Bottom));
+	if (!bSource)
+	{
+		// Attribute-only blocks leave cell attributes in place until their native cut is supported.
+		if ((CopiedPlanes & (FCanvasOptionsFlags::Ink | FCanvasOptionsFlags::Mask)) == 0)
+		{
+			return;
+		}
+		auto Action = std::make_shared<FSourceZXApplyAction>();
+		Action->InkData = ZXColorView->InkData;
+		Action->MaskData = ZXColorView->MaskData;
+		Action->AttributeData = ZXColorView->AttributeData;
+		UI::FillRegion(Rect, Width, Height,
+			(CopiedPlanes & FCanvasOptionsFlags::Ink) ? Action->InkData.data() : nullptr,
+			nullptr, bCopyMask ? Action->MaskData.data() : nullptr,
+			EZXColor::False, EZXColor::False, EZXColor::Black, EZXColor::Black, EZXColor::False, EZXColor::False);
+		CommitZXCanvasEdit(Action);
+		return;
+	}
+
+	// Record the cleared source as one reversible edit.
+	auto Action = std::make_shared<FSourceCanvasEditAction>();
+	Action->IndexedData = ZXColorView->IndexedData;
+	UI::FillRegion(Rect, Action->IndexedData, Width, Height, EZXColor::Transparent);
+	CommitSourceCanvasEdit(Action);
+}
+
+void SCanvas::CommitSourceCanvasEdit(const std::shared_ptr<FSourceCanvasEditAction>& Action)
+{
+	Action->Swap = [this, Frame = SelectedSpritesFrame, Generation = ZXDataGeneration,
+		SourceWidth = Width, SourceHeight = Height](std::vector<uint8_t>& IndexedData)
+	{
+		if (SelectedSpritesFrame != Frame || ZXDataGeneration != Generation ||
+			Width != SourceWidth || Height != SourceHeight || bFroceRebuiltSpriteFrame)
+		{
+			return;
+		}
+		ZXColorView->IndexedData.swap(IndexedData);
+		bNeedConvertCanvasToZX = true;
+		bSourceDirty = true;
+		bRefreshCanvas = true;
+	};
+	if (UndoQueue.IsContinuous())
+	{
+		UndoQueue.EndContinuous();
+	}
+	UndoQueue.SetWithUndo(Action);
+}
+
 void SCanvas::Imput_Paste()
 {
-	FRGBAImage ClipboardImage;
-	if (Window::ClipboardData(ClipboardImage))
+	// Check the active representation and the available canvas storage.
+	const bool bSource = (OptionsFlags[0] & FCanvasOptionsFlags::Source) != 0;
+	if (FrameMode != EFrameMode::None || Width <= 0 || Height <= 0)
 	{
-		if (ClipboardImage.Width == Width && ClipboardImage.Height == Height)
+		return;
+	}
+	if (bSource)
+	{
+		if (ZXColorView->IndexedData.size() != static_cast<size_t>(Width) * Height)
 		{
-			UI::QuantizeToZX(ClipboardImage.Data.data(), Width, Height, 4, ZXColorView->IndexedData, UI::ToU32(COLOR(0, 0, 0, 255)));
-			UI::ZXIndexColorToImage(ZXColorView->Image, ZXColorView->IndexedData, Width, Height);
-			bSourceDirty = true;
-			bNeedConvertCanvasToZX = true;
+			return;
+		}
+	}
+	else
+	{
+		const size_t PixelSize = static_cast<size_t>(Width >> 3) * Height;
+		const size_t AttributeSize = static_cast<size_t>(Width >> 3) * (Height >> 3);
+		if (AttributeSize == 0 || ZXColorView->InkData.size() != PixelSize ||
+			ZXColorView->MaskData.size() != PixelSize || ZXColorView->AttributeData.size() != AttributeSize)
+		{
+			return;
+		}
+	}
+
+	// Read a bitmap for Source and prefer the original planes for ZX.
+	FRGBAImage ClipboardImage;
+	FClipboardImagePlacement ClipboardPlacement;
+	std::vector<FClipboardZXPixel> NativePixels;
+	if (!Window::ClipboardData(ClipboardImage, &ClipboardPlacement, bSource ? nullptr : &NativePixels) ||
+		ClipboardImage.Width <= 0 || ClipboardImage.Height <= 0 ||
+		ClipboardImage.Data.size() / 4 != static_cast<size_t>(ClipboardImage.Width) * ClipboardImage.Height)
+	{
+		return;
+	}
+
+	// Keep the incoming pixels separate until the user confirms the placement.
+	auto Paste = std::make_shared<FFloatingPaste>();
+	constexpr uint32_t AllZXPlanes = FCanvasOptionsFlags::Ink | FCanvasOptionsFlags::Attribute | FCanvasOptionsFlags::Mask;
+	const uint32_t CopiedPlanes = ClipboardPlacement.ZXPlanes & AllZXPlanes;
+	Paste->ZXPlanes = CopiedPlanes ? CopiedPlanes : AllZXPlanes;
+	Paste->bSource = bSource;
+	Paste->Width = ClipboardImage.Width;
+	Paste->Height = ClipboardImage.Height;
+	Paste->CanvasWidth = Width;
+	Paste->CanvasHeight = Height;
+	Paste->Frame = SelectedSpritesFrame;
+	Paste->Generation = ZXDataGeneration;
+	Paste->SourceOrigin = ClipboardPlacement.Origin;
+	if (!bSource && CopiedPlanes)
+	{
+		Paste->NativePixels = std::move(NativePixels);
+	}
+	if (Paste->NativePixels.empty())
+	{
+		UI::QuantizeToZX(ClipboardImage.Data.data(), Paste->Width, Paste->Height, 4, Paste->IndexedData, 0);
+	}
+
+	// Use the original position when it is visible and the entire fragment fits on the canvas.
+	const ImVec2 FragmentSize(static_cast<float>(Paste->Width), static_cast<float>(Paste->Height));
+	const ImVec2 EditableSize = Paste->GetEditableSize();
+	const POINT& ClipboardOrigin = ClipboardPlacement.Origin;
+	const ImVec2 OriginalPosition(static_cast<float>(ClipboardOrigin.x), static_cast<float>(ClipboardOrigin.y));
+	ImRect VisibleArea = ZXColorView->VisibleImageRect;
+	VisibleArea.ClipWith(ImRect(ImVec2(), EditableSize));
+	const bool bVisibleArea = VisibleArea.GetWidth() > 0.0f && VisibleArea.GetHeight() > 0.0f;
+	const bool bOriginalPositionFits = bVisibleArea && VisibleArea.Contains(OriginalPosition) &&
+		ClipboardOrigin.x >= 0 && ClipboardOrigin.y >= 0 &&
+		OriginalPosition.x + FragmentSize.x <= EditableSize.x && OriginalPosition.y + FragmentSize.y <= EditableSize.y;
+	const ImVec2 VisibleCenter = bVisibleArea ? VisibleArea.GetCenter() : EditableSize * 0.5f;
+	const ImVec2 CenteredPosition = ImFloor(VisibleCenter - FragmentSize * 0.5f);
+	Paste->Position = Paste->ClampPosition(bOriginalPositionFits ? OriginalPosition : CenteredPosition);
+	bPlay = false;
+	if (!IsEqualToolMode(EToolMode::RectangleMarquee))
+	{
+		Imput_SetToolMode_RectangleMarquee();
+	}
+	Reset_RectangleMarquee();
+	bSourceZXPreviewActive = false;
+	FloatingPaste = std::move(Paste);
+}
+
+void SCanvas::HandleFloatingPaste()
+{
+	auto& Paste = *FloatingPaste;
+	ZXColorView->bCursorEnable = false;
+	const ImVec2 Mouse = UI::GetMouse(ZXColorView);
+	const ImGuiWindow* HoveredWindow = ImGui::GetCurrentContext()->HoveredWindow;
+	const ImRect Rect = Paste.GetRect();
+
+	// Check the rectangle and its visible outline with a small screen-space hit margin.
+	const ImVec2 Margin = ImVec2(3.0f, 3.0f) / ZXColorView->Scale;
+	const bool bCanvasHovered = HoveredWindow && HoveredWindow->ID == CanvasID;
+	const bool bOverPaste = bCanvasHovered && ImRect(Rect.Min - Margin, Rect.Max + Margin).Contains(Mouse);
+	if (bOverPaste || Paste.bDragging)
+	{
+		ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
+	}
+
+	// Calculate drag positions from the original grab offset in canvas pixels.
+	if (Paste.bDragging)
+	{
+		if (ImGui::IsMousePosValid())
+		{
+			const ImVec2 Position = Paste.ClampDraggedPosition(ImFloor(Mouse) - Paste.DragOffset);
+			if (Position != Paste.Position)
 			{
-				FEvent_StatusBar Event;
-				Event.Tag = FEventTag::CanvasSizeTag;
-				Event.CanvasSize = ImVec2((float)Width, (float)Height);
-				SendEvent(Event);
+				Paste.Position = Position;
+				Paste.ResetPreview();
 			}
+		}
+		Paste.bDragging = ImGui::IsMouseDown(ImGuiMouseButton_Left);
+	}
+	else if (bCanvasHovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+	{
+		if (bOverPaste)
+		{
+			Paste.DragOffset = ImFloor(Mouse) - Paste.Position;
+			Paste.bDragging = true;
 		}
 		else
 		{
-			// ToDo: ...
+			FinishFloatingPaste(true);
 		}
 	}
+}
+
+void SCanvas::UpdateFloatingPastePreview()
+{
+	auto& Paste = *FloatingPaste;
+	const int32_t Left = static_cast<int32_t>(Paste.Position.x);
+	const int32_t Top = static_cast<int32_t>(Paste.Position.y);
+	const int32_t RowBytes = Width >> 3;
+	const int32_t CellRows = Height >> 3;
+	ZXColorView->RectangleMarqueeRect = Paste.GetClippedRect();
+	ZXColorView->bVisibilityRectangleMarquee = true;
+
+	if (Paste.bSource)
+	{
+		// Blend the fragment over the indexed Source pixels without modifying the working canvas.
+		if (!Paste.SourcePreview)
+		{
+			auto Preview = std::make_shared<FSourceCanvasEditAction>();
+			Preview->IndexedData = ZXColorView->IndexedData;
+			const ImRect& Rect = ZXColorView->RectangleMarqueeRect;
+			const int32_t MinX = static_cast<int32_t>(Rect.Min.x);
+			const int32_t MinY = static_cast<int32_t>(Rect.Min.y);
+			const int32_t MaxX = static_cast<int32_t>(Rect.Max.x);
+			const int32_t MaxY = static_cast<int32_t>(Rect.Max.y);
+			for (int32_t Y = MinY; Y < MaxY; ++Y)
+			{
+				const size_t SourceRow = static_cast<size_t>(Y - Top) * Paste.Width;
+				const size_t TargetRow = static_cast<size_t>(Y) * Width;
+				for (int32_t X = MinX; X < MaxX; ++X)
+				{
+					const uint8_t Color = Paste.IndexedData[SourceRow + (X - Left)];
+					if (Color != EZXColor::Transparent)
+					{
+						Preview->IndexedData[TargetRow + X] = Color;
+					}
+				}
+			}
+			UI::ZXIndexColorToImage(ZXColorView->Image, Preview->IndexedData, Width, Height);
+			Paste.SourcePreview = std::move(Preview);
+		}
+		return;
+	}
+
+	// Rebuild the preview from the original fragment and working canvas at each new position.
+	const bool bNewPreview = !Paste.Preview;
+	if (!Paste.Preview)
+	{
+		auto Preview = std::make_shared<FSourceZXApplyAction>();
+		Preview->InkData = ZXColorView->InkData;
+		Preview->AttributeData = ZXColorView->AttributeData;
+		Preview->MaskData = ZXColorView->MaskData;
+
+		if (!Paste.NativePixels.empty())
+		{
+			ApplyNativeZXClipboardBlock(Paste, ZXColorView->RectangleMarqueeRect, *Preview);
+		}
+		else
+		{
+			// Calculate the clipped rectangle and the complete 8x8 cells it touches.
+			const int32_t MinX = ImMax(Left, 0);
+			const int32_t MinY = ImMax(Top, 0);
+			const int32_t MaxX = ImMin(Left + Paste.Width, RowBytes * 8);
+			const int32_t MaxY = ImMin(Top + Paste.Height, CellRows * 8);
+			const int32_t CellLeft = MinX & ~7;
+			const int32_t CellTop = MinY & ~7;
+			const int32_t AlignedWidth = ((MaxX + 7) & ~7) - CellLeft;
+			const int32_t AlignedHeight = ((MaxY + 7) & ~7) - CellTop;
+			std::vector<uint8_t> AlignedData(static_cast<size_t>(AlignedWidth) * AlignedHeight, EZXColor::Transparent);
+			for (int32_t Y = MinY; Y < MaxY; ++Y)
+			{
+				const size_t SourceOffset = static_cast<size_t>(Y - Top) * Paste.Width + (MinX - Left);
+				const size_t TargetOffset = static_cast<size_t>(Y - CellTop) * AlignedWidth + (MinX - CellLeft);
+				std::copy_n(Paste.IndexedData.data() + SourceOffset, MaxX - MinX, AlignedData.data() + TargetOffset);
+			}
+
+			// Calculate destination attributes from the visible fragment colors on the 8x8 grid.
+			std::vector<uint8_t> ConvertedInk, ConvertedAttributes, ConvertedMask;
+			UI::ZXIndexColorToZXAttributeColor(AlignedData, AlignedWidth, AlignedHeight,
+				ConvertedInk, ConvertedAttributes, ConvertedMask, ConversationSettings, true);
+			const int32_t AlignedRowBytes = AlignedWidth >> 3;
+			const auto ColorDistance = [](uint32_t A, uint32_t B)
+			{
+				return FMath::Square(static_cast<int32_t>(COLOR_R(A)) - static_cast<int32_t>(COLOR_R(B))) +
+					FMath::Square(static_cast<int32_t>(COLOR_G(A)) - static_cast<int32_t>(COLOR_G(B))) +
+					FMath::Square(static_cast<int32_t>(COLOR_B(A)) - static_cast<int32_t>(COLOR_B(B)));
+			};
+
+			for (int32_t CellY = 0; CellY < AlignedHeight; CellY += 8)
+			{
+				for (int32_t ByteX = 0; ByteX < AlignedRowBytes; ++ByteX)
+				{
+					const int32_t CanvasByteX = (CellLeft >> 3) + ByteX;
+					const int32_t AttributeOffset = ((CellTop + CellY) >> 3) * RowBytes + CanvasByteX;
+					// Skip cells where the fragment covers no pixels.
+					uint8_t CellCoverage = 0;
+					for (int32_t Row = 0; Row < 8; ++Row)
+					{
+						CellCoverage |= ConvertedMask[(CellY + Row) * AlignedRowBytes + ByteX];
+					}
+					if (CellCoverage == 0)
+					{
+						continue;
+					}
+
+					// Use a pasted attribute only when the copied block includes that plane.
+					uint8_t& Attribute = Preview->AttributeData[AttributeOffset];
+					if (Paste.ZXPlanes & FCanvasOptionsFlags::Attribute)
+					{
+						Attribute = ConvertedAttributes[(CellY >> 3) * AlignedRowBytes + ByteX];
+					}
+					const uint8_t Bright = (Attribute & 0x40) >> 3;
+					const uint32_t InkColor = UI::ZXSpectrumColorRGBA[(Attribute & 7) | Bright];
+					const uint32_t PaperColor = UI::ZXSpectrumColorRGBA[((Attribute >> 3) & 7) | Bright];
+					for (int32_t Row = 0; Row < 8; ++Row)
+					{
+						const int32_t Y = CellY + Row;
+						const int32_t PixelOffset = (CellTop + Y) * RowBytes + CanvasByteX;
+						const uint8_t Coverage = ConvertedMask[Y * AlignedRowBytes + ByteX];
+						uint8_t Ink = 0;
+						for (int32_t Bit = 0; Bit < 8; ++Bit)
+						{
+							const uint32_t Color = UI::ZXSpectrumColorRGBA[AlignedData[Y * AlignedWidth + ByteX * 8 + Bit]];
+							Ink = static_cast<uint8_t>((Ink << 1) | (ColorDistance(Color, InkColor) < ColorDistance(Color, PaperColor)));
+						}
+						if (Paste.ZXPlanes & FCanvasOptionsFlags::Ink)
+						{
+							Preview->InkData[PixelOffset] = (Preview->InkData[PixelOffset] & ~Coverage) | (Ink & Coverage);
+						}
+						if (Paste.ZXPlanes & FCanvasOptionsFlags::Mask)
+						{
+							Preview->MaskData[PixelOffset] |= Coverage;
+						}
+					}
+				}
+			}
+		}
+		Paste.Preview = std::move(Preview);
+	}
+
+	// Draw the candidate without changing the editable ZX arrays.
+	if (bNewPreview)
+	{
+		DrawZXCanvasImage(Paste.Preview->InkData, Paste.Preview->AttributeData, Paste.Preview->MaskData);
+	}
+}
+
+void SCanvas::FinishFloatingPaste(bool bApply)
+{
+	// Commit the preview as a single reversible edit.
+	if (bApply)
+	{
+		UpdateFloatingPastePreview();
+		if (FloatingPaste->bSource)
+		{
+			CommitSourceCanvasEdit(FloatingPaste->SourcePreview);
+		}
+		else
+		{
+			CommitZXCanvasEdit(FloatingPaste->Preview);
+		}
+	}
+
+	// Remove the floating outline and restore the normal view of the working canvas.
+	FloatingPaste.reset();
+	Reset_RectangleMarquee();
+	RebuildCanvasFromAseprite(SelectedSpritesFrame);
+}
+
+void SCanvas::CommitZXCanvasEdit(const std::shared_ptr<FSourceZXApplyAction>& Action)
+{
+	Action->Swap = [this, Frame = SelectedSpritesFrame, Generation = ZXDataGeneration,
+		CanvasWidth = Width, CanvasHeight = Height](FSourceZXApplyAction& Param)
+	{
+		// Check that the undo snapshot belongs to the current ZX frame and dimensions.
+		if (SelectedSpritesFrame != Frame || ZXDataGeneration != Generation ||
+			Width != CanvasWidth || Height != CanvasHeight || bFroceRebuiltSpriteFrame)
+		{
+			return;
+		}
+		ZXColorView->InkData.swap(Param.InkData);
+		ZXColorView->AttributeData.swap(Param.AttributeData);
+		ZXColorView->MaskData.swap(Param.MaskData);
+		std::swap(bNeedConvertZXToCanvas, Param.bNeedConvertZXToCanvas);
+		bIPMDirty = true;
+		bRefreshCanvas = true;
+	};
+	if (UndoQueue.IsContinuous())
+	{
+		UndoQueue.EndContinuous();
+	}
+	UndoQueue.SetWithUndo(Action);
 }
 
 void SCanvas::Imput_Delete()
@@ -3989,15 +4656,45 @@ void SCanvas::RebuildCanvasFromAseprite(int32_t Frame /*= 0*/)
 		return;
 	}
 
-	if (!bSource && bAttributeClash && FrameMode == EFrameMode::None)
+	if (bSource)
+	{
+		// Check whether the original Aseprite colors can be displayed without hiding source edits.
+		if (bValidAsepriteFrame && FrameMode == EFrameMode::None && !bSourceDirty)
+		{
+			// Update the texture from the composed frame with its original colors and alpha.
+			FImageBase::Get().UpdateTexture(
+				ZXColorView->Image.Handle,
+				AsepriteSprite->Frames[Frame].data());
+		}
+		else
+		{
+			UI::ZXIndexColorToImage(ZXColorView->Image, ZXColorView->IndexedData, Width, Height);
+		}
+	}
+	else
+	{
+		DrawZXCanvasImage(ZXColorView->InkData, ZXColorView->AttributeData, ZXColorView->MaskData);
+	}
+	bFroceRebuiltSpriteFrame = false;
+}
+
+void SCanvas::DrawZXCanvasImage(const std::vector<uint8_t>& InkData,
+	const std::vector<uint8_t>& AttributeData, const std::vector<uint8_t>& MaskData)
+{
+	const bool bInk = OptionsFlags[0] & FCanvasOptionsFlags::Ink;
+	const bool bMask = OptionsFlags[0] & FCanvasOptionsFlags::Mask;
+	const bool bPaper = OptionsFlags[0] & FCanvasOptionsFlags::Attribute;
+	const bool bTransparentPaper = AsepriteSprite && !AsepriteSprite->InkLayer.empty();
+
+	if (bAttributeClash && FrameMode == EFrameMode::None)
 	{
 		std::vector<uint8_t> FinalZXIndexedData;
 		ConvertZXDataToIndexed(
 			Width,
 			Height,
-			ZXColorView->InkData,
-			ZXColorView->AttributeData,
-			ZXColorView->MaskData,
+			InkData,
+			AttributeData,
+			MaskData,
 			FinalZXIndexedData);
 
 		// Black and Transparent share index 0. Canonicalize opaque black so it
@@ -4015,9 +4712,9 @@ void SCanvas::RebuildCanvasFromAseprite(int32_t Frame /*= 0*/)
 				const size_t MaskIndex = static_cast<size_t>(Y) * BoundaryX + ByteX;
 				const size_t PixelIndex = static_cast<size_t>(Y) * Width + X;
 				const uint8_t PixelBit = static_cast<uint8_t>(1 << (7 - (X & 7)));
-				if (MaskIndex < ZXColorView->MaskData.size() &&
+				if (MaskIndex < MaskData.size() &&
 					PixelIndex < FinalZXIndexedData.size() &&
-					(ZXColorView->MaskData[MaskIndex] & PixelBit) != 0 &&
+					(MaskData[MaskIndex] & PixelBit) != 0 &&
 					FinalZXIndexedData[PixelIndex] == EZXColor::Black)
 				{
 					FinalZXIndexedData[PixelIndex] = EZXColor::Black_;
@@ -4038,38 +4735,18 @@ void SCanvas::RebuildCanvasFromAseprite(int32_t Frame /*= 0*/)
 		}
 
 		UI::ZXIndexColorToImage(ZXColorView->Image, FinalZXIndexedData, Width, Height);
-		bFroceRebuiltSpriteFrame = false;
 		return;
 	}
 
-	if (bSource)
-	{
-		// Check whether the original Aseprite colors can be displayed without hiding source edits.
-		if (bValidAsepriteFrame && FrameMode == EFrameMode::None && !bSourceDirty)
-		{
-			// Update the texture from the composed frame with its original colors and alpha.
-			FImageBase::Get().UpdateTexture(
-				ZXColorView->Image.Handle,
-				AsepriteSprite->Frames[Frame].data());
-		}
-		else
-		{
-			UI::ZXIndexColorToImage(ZXColorView->Image, ZXColorView->IndexedData, Width, Height);
-		}
-	}
-	else
-	{
-		UI::ZXAttributeColorToImage(
-			ZXColorView->Image,
-			Width, Height,
-			(bTransparentMask || bInk) ? ZXColorView->InkData.data() : nullptr,
-			(bTransparentMask || bPaper) ? ZXColorView->AttributeData.data() : nullptr,
-			bMask ? ZXColorView->MaskData.data() : nullptr,
-			false, nullptr, true,
-			bTransparentMask,
-			bTransparentPaper);
-	}
-	bFroceRebuiltSpriteFrame = false;
+	UI::ZXAttributeColorToImage(
+		ZXColorView->Image,
+		Width, Height,
+		(bTransparentMask || bInk) ? InkData.data() : nullptr,
+		(bTransparentMask || bPaper) ? AttributeData.data() : nullptr,
+		bMask ? MaskData.data() : nullptr,
+		false, nullptr, true,
+		bTransparentMask,
+		bTransparentPaper);
 }
 
 bool SCanvas::FrameDifferenceZXColor(

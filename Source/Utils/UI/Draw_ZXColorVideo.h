@@ -129,6 +129,7 @@ namespace UI
 		ImVec2 ViewTopLeftPixel = ImVec2(0.0f, 0.0f);				// position in ImGui pixel coordinates
 		ImVec2 ViewSize = ImVec2(0.0f, 0.0f);						// rendered size of current image. this could be smaller than panel size if user has zoomed out.
 		ImVec2 ViewSizeUV = ImVec2(0.0f, 0.0f);						// visible region of the texture in UV coordinates
+		ImRect VisibleImageRect = ImRect(0.0f, 0.0f, 0.0f, 0.0f);	// visible canvas in image pixels
 		Transform2D TexelsToPixels;
 		Transform2D PixelsToTexels;
 
@@ -208,7 +209,7 @@ namespace UI
 
 	void Draw_ZXColorView_Initialize(std::shared_ptr<UI::FZXColorView>, ERenderType::Type RenderType);
 	void Draw_ZXColorView_Shutdown(std::shared_ptr<UI::FZXColorView> ZXColorView);
-	void Draw_ZXColorView(std::shared_ptr<UI::FZXColorView> ZXColorView);
+	void Draw_ZXColorView(std::shared_ptr<UI::FZXColorView> ZXColorView, const ImRect* DragOutline = nullptr);
 	bool Draw_ButtonZXColorSprite(
 		const char* StringID,
 		std::shared_ptr<FSprite> Sprite,
@@ -246,7 +247,8 @@ namespace UI
 		std::vector<uint8_t>& OutputInkData,
 		std::vector<uint8_t>& OutputAttributeData,
 		std::vector<uint8_t>& OutputMaskData,
-		const UI::FConversationSettings& Settings);
+		const UI::FConversationSettings& Settings,
+		bool bIgnoreTransparentInAttributes = false);
 
 	// conversion of ZX format to index colors (1 color per pixel)
 	void ZXAttributeColorToZXIndexColor(

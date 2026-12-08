@@ -4,6 +4,7 @@
 #include "Devices/ControlUnit/Interface_Display.h"
 #include "resource.h"
 #include <Window/Sprite/SpriteList.h>
+#include <iterator>
 
 namespace Shader
 {
@@ -285,16 +286,15 @@ bool ClampLineToRect(ImVec2& p1, ImVec2& p2, const ImRect& rect)
 	return false;
 }
 
-void Draw_RectangleMarquee(std::shared_ptr<UI::FZXColorView> ZXColorView, const ImRect& VisibleRect, ImRect* RectangleRect = nullptr)
+void Draw_RectangleMarquee(std::shared_ptr<UI::FZXColorView> ZXColorView, const ImRect& ImageRect,
+	const ImRect& VisibleRect, const ImRect& RectangleMarqueeRectTmp)
 {	
-	ImRect RectangleMarqueeRectTmp = RectangleRect != nullptr ? *RectangleRect : ZXColorView->RectangleMarqueeRect;
-
 	// Calculate the UV-to-screen scale from the same rectangle and UV range used by AddImage.
-	const ImVec2 UVToPixels = VisibleRect.GetSize() / (ZXColorView->UV.Max - ZXColorView->UV.Min);
+	const ImVec2 UVToPixels = ImageRect.GetSize() / (ZXColorView->UV.Max - ZXColorView->UV.Min);
 
 	// Convert both selection corners using the actual displayed image coordinates.
-	ImVec2 A = VisibleRect.Min + (RectangleMarqueeRectTmp.Min / ZXColorView->Image.Size - ZXColorView->UV.Min) * UVToPixels;
-	ImVec2 B = VisibleRect.Min + (RectangleMarqueeRectTmp.Max / ZXColorView->Image.Size - ZXColorView->UV.Min) * UVToPixels;
+	ImVec2 A = ImageRect.Min + (RectangleMarqueeRectTmp.Min / ZXColorView->Image.Size - ZXColorView->UV.Min) * UVToPixels;
+	ImVec2 B = ImageRect.Min + (RectangleMarqueeRectTmp.Max / ZXColorView->Image.Size - ZXColorView->UV.Min) * UVToPixels;
 
 	// Inset the outline at the image edges so it stays visible when the image fills the view.
 	const ImVec2 EdgeInset = ImMin(ImVec2(1.0f, 1.0f), (B - A) * 0.25f);
@@ -368,7 +368,7 @@ void Draw_RectangleMarquee(std::shared_ptr<UI::FZXColorView> ZXColorView, const 
 	DrawList->Flags = DrawFlags;
 }
 
-void UI::Draw_ZXColorView(std::shared_ptr<UI::FZXColorView> ZXColorView)
+void UI::Draw_ZXColorView(std::shared_ptr<UI::FZXColorView> ZXColorView, const ImRect* DragOutline)
 {
 	ImGuiWindow* Window = ImGui::GetCurrentWindow();
 	const float BorderWidth = 1.0f;
@@ -430,6 +430,17 @@ void UI::Draw_ZXColorView(std::shared_ptr<UI::FZXColorView> ZXColorView)
 		Rect.Min + (ImVec2(1.0f, 1.0f) - ZXColorView->UV.Min) * UVToPixels);
 	const ImRect VisibleCanvasRect(ImMax(CanvasRect.Min, PanelRect.Min), ImMin(CanvasRect.Max, PanelRect.Max));
 
+	// Record the portion that remains visible after window clipping in image pixels.
+	ImRect DisplayedCanvasRect = VisibleCanvasRect;
+	DisplayedCanvasRect.ClipWith(Window->ClipRect);
+	ZXColorView->VisibleImageRect = ImRect(0.0f, 0.0f, 0.0f, 0.0f);
+	if (DisplayedCanvasRect.GetWidth() > 0.0f && DisplayedCanvasRect.GetHeight() > 0.0f)
+	{
+		ZXColorView->VisibleImageRect = ImRect(
+			(DisplayedCanvasRect.Min - CanvasRect.Min) / UVToPixels * ZXColorView->Image.Size,
+			(DisplayedCanvasRect.Max - CanvasRect.Min) / UVToPixels * ZXColorView->Image.Size);
+	}
+
 	if (VisibleCanvasRect.Min.x < VisibleCanvasRect.Max.x && VisibleCanvasRect.Min.y < VisibleCanvasRect.Max.y)
 	{
 		DrawList->PushClipRect(VisibleCanvasRect.Min, VisibleCanvasRect.Max, true);
@@ -441,7 +452,9 @@ void UI::Draw_ZXColorView(std::shared_ptr<UI::FZXColorView> ZXColorView)
 	
 	if (ZXColorView->bVisibilityRectangleMarquee)
 	{
-		Draw_RectangleMarquee(ZXColorView, Rect);
+		// Let a dragged outline extend into the panel margin around the image.
+		Draw_RectangleMarquee(ZXColorView, Rect, DragOutline ? PanelRect : Rect,
+			DragOutline ? *DragOutline : ZXColorView->RectangleMarqueeRect);
 	}
 	// reset callback for using our own image shader 
 	DrawList->AddCallback(ImDrawCallback_ResetRenderState, nullptr);
@@ -851,7 +864,8 @@ void UI::ZXIndexColorToZXAttributeColor(
 	std::vector<uint8_t>& OutputInkData,
 	std::vector<uint8_t>& OutputAttributeData,
 	std::vector<uint8_t>& OutputMaskData,
-	const UI::FConversationSettings& Settings)
+	const UI::FConversationSettings& Settings,
+	bool bIgnoreTransparentInAttributes)
 {
 	const int32_t Boundary_X = Width >> 3;
 	const int32_t Boundary_Y = Height >> 3;
@@ -862,6 +876,7 @@ void UI::ZXIndexColorToZXAttributeColor(
 	const int32_t AttributeSize = Boundary_X * Boundary_Y;
 	OutputAttributeData.resize(AttributeSize);
 
+	std::vector<uint8_t> OpaqueColors;
 	std::vector<uint8_t> Boundary(8 * 8);	
 	for (int32_t y = 0; y < Boundary_Y; ++y)
 	{
@@ -876,8 +891,15 @@ void UI::ZXIndexColorToZXAttributeColor(
 				}
 			}
 
+			// Choose the paste attribute from visible fragment colors without counting transparent padding.
+			OpaqueColors.clear();
+			if (bIgnoreTransparentInAttributes)
+			{
+				std::copy_if(Boundary.begin(), Boundary.end(), std::back_inserter(OpaqueColors),
+					[](uint8_t Color) { return Color != EZXSpectrumColor::Transparent; });
+			}
 			uint8_t PaperColor, InkColor;
-			GetInkPaper(Boundary, PaperColor, InkColor, Settings);
+			GetInkPaper(OpaqueColors.empty() ? Boundary : OpaqueColors, PaperColor, InkColor, Settings);
 			if (Settings.InkAlways != EZXSpectrumColor::None && Settings.InkAlways == PaperColor)
 			{
 				std::swap(PaperColor, InkColor);

@@ -19,7 +19,23 @@ struct FRGBAImage
 	}
 };
 
+struct FClipboardImagePlacement
+{
+	POINT Origin{ -1, -1 };
+	uint32_t ZXPlanes = 0;
+};
+
+struct FClipboardZXPixel
+{
+	uint8_t Ink = 0;
+	uint8_t Attribute = 0;
+	uint8_t Mask = 0;
+};
+
 namespace Window
 {
-	bool ClipboardData(FRGBAImage& OutputRGBAImage);
+	bool ClipboardData(FRGBAImage& OutputRGBAImage, FClipboardImagePlacement* OutputPlacement = nullptr,
+		std::vector<FClipboardZXPixel>* OutputZXData = nullptr);
+	bool SetClipboardImage(HWND Owner, const FRGBAImage& Image, const FClipboardImagePlacement& Placement,
+		const std::vector<FClipboardZXPixel>& ZXData);
 }
