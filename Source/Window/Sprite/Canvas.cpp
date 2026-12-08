@@ -640,9 +640,7 @@ void SCanvas::NativeInitialize(const FNativeDataInitialize& Data)
 					return;
 				}
 
-				const std::filesystem::path CanvasSourcePath = SourcePathFile.empty()
-					? std::filesystem::path(GetWindowWName())
-					: SourcePathFile;
+				const std::filesystem::path CanvasSourcePath = GetSpriteSourcePath();
 				if (CanvasSourcePath != Event.Sprite->SourcePathFile)
 				{
 					return;
@@ -787,6 +785,10 @@ void SCanvas::Initialize(const std::vector<std::any>& Args)
 	case EImageFormat::Create:
 	{
 		LOG_DISPLAY("[{}]\t Create canvas.", (__FUNCTION__));
+		// Register new canvases so they can be exported from the File menu.
+		FEvent_AppSprite AppSprite_Event(FEventTag::NotificationAddCanvasTag);
+		AppSprite_Event.Canvas = shared_from_this();
+		SendEvent(AppSprite_Event);
 		break;
 	}
 
@@ -2137,7 +2139,7 @@ void SCanvas::Draw_PopupMenu_CreateSprite()
 			Event.Height = Height;
 			Event.SpriteRect = SpriteRect;
 			Event.SpriteName = CreateSpriteNameBuffer;
-			Event.SourcePathFile = SourcePathFile.empty() ? std::filesystem::path(GetWindowWName()) : SourcePathFile;
+			Event.SourcePathFile = GetSpriteSourcePath();
 
 			Event.IndexedData = ZXColorView->IndexedData;
 			Event.InkData = ZXColorView->InkData;
@@ -2449,8 +2451,13 @@ void SCanvas::Imput_Redo()
 
 void SCanvas::Imput_Save()
 {
-	// Save pending ZX changes regardless of whether the source is currently displayed.
-	const bool bSource = !bIPMDirty && (OptionsFlags[0] & FCanvasOptionsFlags::Source);
+	// Select the modified representation for a new canvas and use ZX data for SCR.
+	const bool bHasSaveAsFile = ImageFormat == EImageFormat::Create && !SourcePathFile.empty();
+	const bool bSaveSCR = bHasSaveAsFile && SourcePathFile.extension() == L".scr";
+	const bool bSourceMode = OptionsFlags[0] & FCanvasOptionsFlags::Source;
+	const bool bSource = !bSaveSCR && (bHasSaveAsFile
+		? bSourceDirty && (!bIPMDirty || bSourceMode)
+		: !bIPMDirty && bSourceMode);
 	const bool bAsepriteSourcePending = bSource && ImageFormat == EImageFormat::Aseprite && bAsepriteSourceDirty;
 	if ((bSource && !bSourceDirty && !bAsepriteSourcePending) ||
 		(!bSource && !bIPMDirty))
@@ -2480,11 +2487,18 @@ void SCanvas::Imput_Save()
 		return;
 	}
 
-	const std::filesystem::path SavePath = SourcePathFile.parent_path();
-	const std::filesystem::path SaveName = SourcePathFile.stem();
-	const bool bSaved = bSource
-		? SaveSource(SavePath, SaveName)
-		: SaveIPM(SavePath, SaveName);
+	// Write the bound file in its own format or save the data for an imported canvas.
+	bool bSaved;
+	if (bHasSaveAsFile)
+	{
+		bSaved = bSaveSCR ? ExportSCR(SourcePathFile) : ExportPNG(SourcePathFile, bSource);
+	}
+	else
+	{
+		const std::filesystem::path SavePath = SourcePathFile.parent_path();
+		const std::filesystem::path SaveName = SourcePathFile.stem();
+		bSaved = bSource ? SaveSource(SavePath, SaveName) : SaveIPM(SavePath, SaveName);
+	}
 	if (!bSaved)
 	{
 		return;
@@ -3186,6 +3200,122 @@ bool SCanvas::BuildSourceZXDiff(int32_t Frame, FSourceZXDiff& Output) const
 	return true;
 }
 
+bool SCanvas::CanExportSCR() const
+{
+	// Check for the 6144 bitmap bytes and 768 attribute bytes stored in a standard SCR.
+	return ZXColorView && Width == 256 && Height == 192 &&
+		ZXColorView->InkData.size() == CodeGenerator::ZX_PIXEL_SIZE &&
+		ZXColorView->AttributeData.size() == CodeGenerator::ZX_ATTRIBUTE_SIZE;
+}
+
+bool SCanvas::SaveAs(const std::filesystem::path& FilePath)
+{
+	// Check the selected file format before writing the canvas.
+	const std::filesystem::path Extension = FilePath.extension();
+	const bool bSaveSCR = Extension == L".scr";
+	if (!bSaveSCR && Extension != L".png")
+	{
+		return false;
+	}
+
+	// Save the ZX screen for SCR and the displayed representation for PNG.
+	const bool bSource = !bSaveSCR && (OptionsFlags[0] & FCanvasOptionsFlags::Source);
+	const bool bSaved = bSaveSCR ? ExportSCR(FilePath) : ExportPNG(FilePath, bSource);
+	if (!bSaved)
+	{
+		return false;
+	}
+
+	// Bind the first saved file and mark the saved representation clean when writing to that path.
+	if (ImageFormat == EImageFormat::Create && (SourcePathFile.empty() || SourcePathFile == FilePath))
+	{
+		SourcePathFile = FilePath;
+		if (bSource)
+		{
+			bSourceDirty = false;
+		}
+		else
+		{
+			bIPMDirty = false;
+		}
+	}
+	return true;
+}
+
+bool SCanvas::ExportPNG(const std::filesystem::path& FilePath, bool bSource) const
+{
+	// Check for a loaded canvas before reading the current frame.
+	if (!ZXColorView || Width <= 0 || Height <= 0)
+	{
+		return false;
+	}
+
+	constexpr int32_t Channels = 4;
+	const size_t PixelCount = static_cast<size_t>(Width) * Height;
+	std::vector<uint32_t> RGBA;
+	const void* Pixels = nullptr;
+
+	// Preserve the original Aseprite colors when the source frame has no canvas edits.
+	if (bSource && !bSourceDirty && AsepriteSprite && AsepriteSprite->IsValid() &&
+		SelectedSpritesFrame >= 0 && SelectedSpritesFrame < static_cast<int32_t>(AsepriteSprite->Frames.size()))
+	{
+		const auto& Frame = AsepriteSprite->Frames[SelectedSpritesFrame];
+		if (Frame.size() == PixelCount * Channels)
+		{
+			Pixels = Frame.data();
+		}
+	}
+
+	// Convert the selected canvas representation to RGBA at its original size.
+	if (!Pixels)
+	{
+		if (bSource)
+		{
+			if (ZXColorView->IndexedData.size() != PixelCount)
+			{
+				return false;
+			}
+			UI::ZXIndexColorToRGBA(RGBA, ZXColorView->IndexedData, Width, Height);
+		}
+		else
+		{
+			std::vector<uint8_t> IndexedData;
+			ConvertZXDataToIndexed(Width, Height, ZXColorView->InkData, ZXColorView->AttributeData, ZXColorView->MaskData, IndexedData);
+			UI::ZXIndexColorToRGBA(RGBA, IndexedData, Width, Height);
+		}
+		Pixels = RGBA.data();
+	}
+
+	// Encode in memory so the file is opened through a Unicode filesystem path.
+	std::vector<uint8_t> PNG;
+	const auto WritePNG = [](void* Context, void* Data, int Size)
+	{
+		auto& Bytes = *static_cast<std::vector<uint8_t>*>(Context);
+		const auto* Begin = static_cast<const uint8_t*>(Data);
+		Bytes.insert(Bytes.end(), Begin, Begin + Size);
+	};
+	return stbi_write_png_to_func(WritePNG, &PNG, Width, Height, Channels, Pixels, Width * Channels) &&
+		!IO::SaveBinaryData(PNG, FilePath, false);
+}
+
+bool SCanvas::ExportSCR(const std::filesystem::path& FilePath) const
+{
+	// Check that the selected canvas can still be represented as a complete ZX screen.
+	if (!CanExportSCR())
+	{
+		return false;
+	}
+
+	// Reorder linear bitmap rows into ZX screen memory and append the attribute plane.
+	std::vector<uint8_t> ScreenData(CodeGenerator::ZX_SCREEN_SIZE);
+	for (int32_t Index = 0; Index < CodeGenerator::ZX_PIXEL_SIZE; ++Index)
+	{
+		ScreenData[GetZXScreenPixelOffset(Index)] = ZXColorView->InkData[Index];
+	}
+	std::copy(ZXColorView->AttributeData.begin(), ZXColorView->AttributeData.end(), ScreenData.begin() + CodeGenerator::ZX_PIXEL_SIZE);
+	return !IO::SaveBinaryData(ScreenData, FilePath, false);
+}
+
 bool SCanvas::SaveSource(const std::filesystem::path& SavePath, const std::filesystem::path& SaveName)
 {
 	if (ImageFormat == EImageFormat::Aseprite)
@@ -3303,6 +3433,14 @@ bool SCanvas::UpdateAsepriteFrameFromSource()
 	return true;
 }
 
+std::filesystem::path SCanvas::GetSpriteSourcePath() const
+{
+	// Keep sprites linked to the name used before a new canvas received a file path.
+	return ImageFormat == EImageFormat::Create || SourcePathFile.empty()
+		? std::filesystem::path(GetWindowWName())
+		: SourcePathFile;
+}
+
 void SCanvas::NotifySpritesUpdated(
 	int32_t Frame,
 	const std::vector<uint8_t>& IndexedData,
@@ -3314,9 +3452,7 @@ void SCanvas::NotifySpritesUpdated(
 	Event.Tag = FEventTag::UpdateSpriteTag;
 	Event.CanvasWidth = Width;
 	Event.CanvasHeight = Height;
-	Event.SourcePathFile = SourcePathFile.empty()
-		? std::filesystem::path(GetWindowWName())
-		: SourcePathFile;
+	Event.SourcePathFile = GetSpriteSourcePath();
 	Event.IndexedData = IndexedData;
 	Event.InkData = InkData;
 	Event.AttributeData = AttributeData;

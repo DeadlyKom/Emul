@@ -49,6 +49,8 @@ public:
 	bool CanReloadFromSource() const;
 	bool HasUnsavedChanges() const { return bSourceDirty || bAsepriteSourceDirty || bIPMDirty; }
 	bool ReloadFromSource();
+	bool CanExportSCR() const;
+	bool SaveAs(const std::filesystem::path& FilePath);
 	void SetAsepriteLayerAssignments(
 		const std::string& InkLayer,
 		const std::string& AttributeLayer,
@@ -56,6 +58,7 @@ public:
 	EImageFormat GetImageFormat() const { return ImageFormat; }
 	bool HasTimeline() const;
 	bool IsActiveCanvas() const;
+	bool IsIPMMode() const { return !(OptionsFlags[0] & FCanvasOptionsFlags::Source); }
 	int32_t GetSelectedFrameIndex() const { return SelectedSpritesFrame; }
 	CodeGenerator::FResult BuildCodeGenerationResult(const CodeGenerator::FOptions& Options, const std::string& LabelName, const CodeGenerator::FProgressInfo* Progress = nullptr);
 
@@ -105,6 +108,9 @@ private:
 
 	bool SaveSource(const std::filesystem::path& SavePath, const std::filesystem::path& SaveName);
 	bool SaveIPM(const std::filesystem::path& SavePath, const std::filesystem::path& SaveName);
+	bool ExportPNG(const std::filesystem::path& FilePath, bool bSource) const;
+	bool ExportSCR(const std::filesystem::path& FilePath) const;
+	std::filesystem::path GetSpriteSourcePath() const;
 	bool Load(const std::filesystem::path& LoadPath, const std::filesystem::path& LoadName, bool bLoadImage = true);
 	std::filesystem::path GetAsepriteFrameOverridePath(int32_t Frame, const char* Extension) const;
 	bool LoadAsepriteFrameOverride(

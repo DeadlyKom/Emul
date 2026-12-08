@@ -37,7 +37,8 @@ public:
 		EDialogMode Mode, 
 		std::function<void(std::filesystem::path, EDialogStage Selected)>&& OnCallback,
 		const std::filesystem::path& FilePath,
-		const std::string& FilterTypes);
+		const std::string& FilterTypes,
+		const std::wstring& DefaultFilename = {});
 	static void CloseWindow();
 
 	SFileDialog(EFont::Type _FontName, const std::wstring& Name = L"");
@@ -46,14 +47,16 @@ public:
 	virtual void Initialize(const std::vector<std::any>& Args) override;
 	virtual void Render() override;
 	virtual void Destroy() override;
+	bool ShouldOpenFolderAfterSaving() const { return bOpenFolderAfterSaving; }
 
 private:
 	void Release();
 	void SetFilterTypes(const std::string& InFilterTypes);
-	void ReadDirectory(const std::string& Path);
+	void ReadDirectory(const std::filesystem::path& Path);
 	void ShowDirectory(const ImVec2& Size);
 	void ShowFiles(const ImVec2& Size);
 	void ShowFilterDropBox();
+	void ShowSaveControls();
 
 	void ApplyFilterTypes();
 
@@ -78,9 +81,13 @@ private:
 	int32_t SelectedFilterIndex;
 
 	std::string FileDialogName;
-	std::string CurrentFile;
+	std::filesystem::path CurrentFile;
 	std::string CurrentFolder;
-	std::string CurrentPath;
+	std::filesystem::path CurrentPath;
+	std::filesystem::path SavePath;
+	char SaveFilename[1024]{};
+	const char* SaveError = nullptr;
+	bool bOpenFolderAfterSaving = true;
 
 	std::function<void(std::filesystem::path, EDialogStage Selected)> CloseCallback;
 	std::vector<std::string> FilterTypes;

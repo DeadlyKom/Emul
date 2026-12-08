@@ -40,6 +40,7 @@ private:
 	FImageHandle ImageEraser;
 	FImageHandle ImageEyedropper;
 	FImageHandle ImagePaintBucket;
+	FImageHandle ImageInvert;
 
 	EToolMode::Type ToolMode[2];
 };

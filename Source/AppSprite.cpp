@@ -28,7 +28,7 @@ namespace
 	static const char* Menu_File_OpenRecent_ClearRecentFilesName = "Clear recent files";
 	static const char* Menu_File_ReloadActiveCanvasName = "Reload Active Canvas";
 	static const char* Menu_File_SaveName = "Save";
-	static const char* Menu_File_SaveAsName = "Save as..";
+	static const char* Menu_File_SaveAsName = "Save as...";
 	static const char* Menu_File_CloseName = "Close";
 	static const char* Menu_File_CloseAllName = "Close all";
 	static const char* Menu_File_ExportName = "Export";
@@ -455,6 +455,7 @@ void FAppSprite::SetupHotKeys()
 		{ ImGuiMod_Ctrl | ImGuiKey_W,					ImGuiInputFlags_Repeat | ImGuiInputFlags_RouteGlobal,	std::bind(&ThisClass::Imput_Close,							this)	},	// (Ctrl + S)
 		{ ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_W,	ImGuiInputFlags_Repeat | ImGuiInputFlags_RouteGlobal,	std::bind(&ThisClass::Imput_CloseAll,						this)	},	// (Ctrl + Shift + W)
 		{ ImGuiMod_Ctrl | ImGuiKey_R,					ImGuiInputFlags_RouteGlobal,							std::bind(&ThisClass::Imput_ReloadActiveCanvas,				this)	},	// (Ctrl + R)
+		{ ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_S,	ImGuiInputFlags_RouteGlobal,							std::bind(&ThisClass::Imput_SaveAs,							this)	},	// (Ctrl + Shift + S)
 		{ ImGuiKey_ScrollLock,							ImGuiInputFlags_RouteGlobal,							std::bind(&ThisClass::Imput_ToggleAttributeClash,			this)	},	// (Scroll Lock)
 		{ ImGuiKey_KeypadMultiply,						ImGuiInputFlags_RouteGlobal,							std::bind(&ThisClass::Imput_ToggleFrameDirection,			this)	},	// (Num *)
 		{ ImGuiKey_KeypadDivide,						ImGuiInputFlags_RouteGlobal,							std::bind(&ThisClass::Imput_ToggleFrameMode,				this)	},	// (Num /)
@@ -481,7 +482,7 @@ void FAppSprite::Show_MenuBar()
 		}
 		if (ImGui::MenuItem(Menu_File_OpenName, "Ctrl+O"))
 		{
-			const std::string OldPath = RecentFiles.empty() ? "" : RecentFiles.back().parent_path().string();
+			const std::filesystem::path OldPath = RecentFiles.empty() ? std::filesystem::path{} : RecentFiles.back().parent_path();
 			SFileDialog::OpenWindow(Viewer, "Select File", EDialogMode::Select,
 				[this](std::filesystem::path FilePath, EDialogStage Selected) -> void
 				{
@@ -521,7 +522,10 @@ void FAppSprite::Show_MenuBar()
 		ImGui::Separator();
 
 		if (ImGui::MenuItem(Menu_File_SaveName, "Ctrl+S")) {}
-		if (ImGui::MenuItem(Menu_File_SaveAsName, "Ctrl+Shift+S")) {}
+		if (ImGui::MenuItem(Menu_File_SaveAsName, "Ctrl+Shift+S", false, ActiveCanvasPtr != nullptr))
+		{
+			Imput_SaveAs();
+		}
 		if (ImGui::MenuItem(Menu_File_CloseName, "Ctrl+W"))
 		{
 			Imput_Close();
@@ -1815,6 +1819,42 @@ void FAppSprite::Imput_ReloadActiveCanvas()
 	}
 
 	Canvas->ReloadFromSource();
+}
+
+void FAppSprite::Imput_SaveAs()
+{
+	const std::shared_ptr<SCanvas> Canvas = GetActiveCanvas();
+	if (!Canvas)
+	{
+		return;
+	}
+
+	// Start in the source directory and offer SCR only for a complete ZX screen.
+	const std::filesystem::path& Source = Canvas->GetSourcePathFile();
+	const std::filesystem::path Directory = Source.empty() ? GetPath(EPathType::Export) : Source.parent_path();
+	const std::wstring DefaultName = Source.empty() ? Canvas->GetWindowWName() : Source.stem().wstring();
+	const std::string Filters = Canvas->CanExportSCR() ? "*.png, *.scr" : "*.png";
+	SFileDialog::OpenWindow(Viewer, "Save as", EDialogMode::Save,
+		[TargetCanvas = std::weak_ptr<SCanvas>(Canvas)](std::filesystem::path FilePath, EDialogStage Stage)
+		{
+			// Use the canvas that opened the dialog even if the active canvas changed.
+			if (Stage == EDialogStage::Selected)
+			{
+				const std::shared_ptr<SCanvas> Canvas = TargetCanvas.lock();
+				const bool bSaved = Canvas && Canvas->IsOpen() && !Canvas->IsDestroyWindow() && Canvas->SaveAs(FilePath);
+				if (!bSaved)
+				{
+					const HWND Owner = static_cast<HWND>(ImGui::GetMainViewport()->PlatformHandleRaw);
+					MessageBoxW(Owner, L"Failed to save the canvas.", L"Save as", MB_OK | MB_ICONERROR);
+				}
+				// Open the destination folder after a successful save if requested.
+				else if (SFileDialog::Get()->ShouldOpenFolderAfterSaving())
+				{
+					IO::OpenFolder(FilePath.parent_path());
+				}
+			}
+			SFileDialog::CloseWindow();
+		}, Directory, Filters, DefaultName);
 }
 
 void FAppSprite::Imput_ClearSpriteList()

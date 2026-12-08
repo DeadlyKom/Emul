@@ -1,4 +1,5 @@
 #include "ToolBar.h"
+#include "Canvas.h"
 #include <Window/Sprite/Events.h>
 #include "resource.h"
 
@@ -51,6 +52,7 @@ void SToolBar::Initialize(const std::vector<std::any>& Args)
 	ImageEraser = FImageBase::LoadImageFromResource(IDB_ERASER, TEXT("PNG")).Handle;
 	ImageEyedropper = FImageBase::LoadImageFromResource(IDB_EYEDROPPER, TEXT("PNG")).Handle;
 	ImagePaintBucket = FImageBase::LoadImageFromResource(IDB_PAINTBUCKET, TEXT("PNG")).Handle;
+	ImageInvert = FImageBase::LoadImageFromResource(IDB_INVERT, TEXT("PNG")).Handle;
 }
 
 void SToolBar::Render()
@@ -119,6 +121,23 @@ void SToolBar::Render()
 		{
 			SetToolMode(EToolMode::PaintBucket, true);
 		}
+
+		bool bInvertEnabled = false;
+		if (const std::shared_ptr<SViewerBase> Parent = GetParent())
+		{
+			for (const std::shared_ptr<SWindow>& Window : Parent->GetWindows(NAME_Canvas))
+			{
+				const std::shared_ptr<SCanvas> Canvas = std::dynamic_pointer_cast<SCanvas>(Window);
+				if (Canvas && Canvas->IsOpen() && Canvas->IsActiveCanvas())
+				{
+					bInvertEnabled = Canvas->IsIPMMode();
+					break;
+				}
+			}
+		}
+		ImGui::BeginDisabled(!bInvertEnabled);
+		ButtonLambda("Tools##Invert", ImageInvert, true, AvailWidth);
+		ImGui::EndDisabled();
 
 		//ImGui::Text("%i, %i", ToolMode[0], ToolMode[1]);
 

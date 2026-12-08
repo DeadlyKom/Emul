@@ -120,6 +120,7 @@ private:
 
 	void Input_HotKeys();
 	void Imput_ReloadActiveCanvas();
+	void Imput_SaveAs();
 	void Imput_ClearSpriteList();
 	void Imput_Close();
 	void Imput_CloseAll();
