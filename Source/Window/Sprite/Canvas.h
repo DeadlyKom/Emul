@@ -54,6 +54,7 @@ public:
 	bool CanReloadFromSource() const;
 	bool HasUnsavedChanges() const { return bSourceDirty || bAsepriteSourceDirty || bIPMDirty; }
 	bool ReloadFromSource();
+	static bool ReadSCR(const std::filesystem::path& FilePath, std::vector<uint8_t>& ScreenData);
 	bool CanExportSCR() const;
 	void Imput_Save();
 	bool SaveAs(const std::filesystem::path& FilePath);
@@ -138,6 +139,7 @@ private:
 	bool SaveIPM(const std::filesystem::path& SavePath, const std::filesystem::path& SaveName);
 	bool ExportPNG(const std::filesystem::path& FilePath, bool bSource) const;
 	bool ExportSCR(const std::filesystem::path& FilePath) const;
+	void ApplySCR(const std::vector<uint8_t>& ScreenData);
 	std::filesystem::path GetSpriteSourcePath() const;
 	bool Load(const std::filesystem::path& LoadPath, const std::filesystem::path& LoadName, bool bLoadImage = true);
 	std::filesystem::path GetAsepriteFrameOverridePath(int32_t Frame, const char* Extension) const;

@@ -17,6 +17,7 @@ enum class EImageFormat
 	PNG,
 	GIF,
 	Aseprite,
+	SCR,
 };
 
 namespace EFrameMode
@@ -92,7 +93,7 @@ public:
 	virtual void Tick(float DeltaTime) override;
 	virtual void Render() override;
 	virtual bool IsOver() override;
-	virtual std::vector<std::wstring> DragAndDropExtensions() const override { return { L".json", L".png", L".aseprite" }; }
+	virtual std::vector<std::wstring> DragAndDropExtensions() const override { return { L".json", L".png", L".aseprite", L".scr" }; }
 	virtual void DragAndDropFile(const std::filesystem::path& FilePath) override;
 	virtual void LoadSettings() override;
 

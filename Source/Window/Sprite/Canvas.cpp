@@ -959,6 +959,7 @@ void SCanvas::Initialize(const std::vector<std::any>& Args)
 	ZXColorView->ImagePosition = ImVec2(0.0f, 0.0f);
 	// Fit the new canvas once its visible drawing area has a valid size.
 	ZXColorView->bFitToView = true;
+	const std::vector<uint8_t>* ScreenData = nullptr;
 
 	for (const auto& Arg : Args)
 	{
@@ -973,6 +974,10 @@ void SCanvas::Initialize(const std::vector<std::any>& Args)
 		else if (Arg.type() == typeid(std::shared_ptr<AsepriteFormat::FSprite>))
 		{
 			AsepriteSprite = std::any_cast<std::shared_ptr<AsepriteFormat::FSprite>>(Arg);
+		}
+		else if (const auto* Bytes = std::any_cast<std::vector<uint8_t>>(&Arg))
+		{
+			ScreenData = Bytes;
 		}
 		else if (Arg.type() == typeid(ImVec2))
 		{
@@ -1008,6 +1013,31 @@ void SCanvas::Initialize(const std::vector<std::any>& Args)
 
 	switch (ImageFormat)
 	{
+	case EImageFormat::SCR:
+	{
+		// Initialize the canvas from the validated screen and show the ZX planes.
+		if (!ScreenData || ScreenData->size() != CodeGenerator::ZX_SCREEN_SIZE)
+		{
+			break;
+		}
+		ApplySCR(*ScreenData);
+		OptionsFlags[0] = FCanvasOptionsFlags::Ink | FCanvasOptionsFlags::Attribute | FCanvasOptionsFlags::Mask;
+		ZXColorView->Device = Data.Device;
+		ZXColorView->DeviceContext = Data.DeviceContext;
+		Draw_ZXColorView_Initialize(ZXColorView, UI::ERenderType::Canvas);
+		UI::ZXIndexColorToImage(ZXColorView->Image, ZXColorView->IndexedData, Width, Height, true);
+		bRefreshCanvas = true;
+
+		FEvent_StatusBar StatusEvent(FEventTag::CanvasSizeTag);
+		StatusEvent.CanvasSize = ImVec2(static_cast<float>(Width), static_cast<float>(Height));
+		SendEvent(StatusEvent);
+
+		FEvent_AppSprite AppSpriteEvent(FEventTag::NotificationAddCanvasTag);
+		AppSpriteEvent.Canvas = shared_from_this();
+		SendEvent(AppSpriteEvent);
+		break;
+	}
+
 	case EImageFormat::Create:
 	{
 		LOG_DISPLAY("[{}]\t Create canvas.", (__FUNCTION__));
@@ -1179,7 +1209,7 @@ bool SCanvas::HasTimeline() const
 bool SCanvas::CanReloadFromSource() const
 {
 	return !SourcePathFile.empty() &&
-		(ImageFormat == EImageFormat::PNG || ImageFormat == EImageFormat::Aseprite);
+		(ImageFormat == EImageFormat::PNG || ImageFormat == EImageFormat::Aseprite || ImageFormat == EImageFormat::SCR);
 }
 
 bool SCanvas::ReloadFromSource()
@@ -1239,6 +1269,16 @@ bool SCanvas::ReloadFromSource()
 		ZXColorView->InkData = std::move(InkData);
 		ZXColorView->AttributeData = std::move(AttributeData);
 		ZXColorView->MaskData = std::move(MaskData);
+	}
+	else if (ImageFormat == EImageFormat::SCR)
+	{
+		// Keep the current canvas intact if the replacement screen cannot be read.
+		std::vector<uint8_t> ScreenData;
+		if (!ReadSCR(SourcePathFile, ScreenData))
+		{
+			return false;
+		}
+		ApplySCR(ScreenData);
 	}
 	else
 	{
@@ -1340,7 +1380,7 @@ bool SCanvas::ReloadFromSource()
 
 	LOG_DISPLAY("[ReloadFromSource] Reloaded '{}'.", SourcePathFile.string());
 	// Request comparison against the source that has just been reloaded.
-	bCheckSourceZXDiff = true;
+	bCheckSourceZXDiff = ImageFormat != EImageFormat::SCR;
 	return true;
 }
 
@@ -3533,8 +3573,8 @@ void SCanvas::Imput_Redo()
 void SCanvas::Imput_Save()
 {
 	// Select the modified representation for a new canvas and use ZX data for SCR.
-	const bool bHasSaveAsFile = ImageFormat == EImageFormat::Create && !SourcePathFile.empty();
-	const bool bSaveSCR = bHasSaveAsFile && SourcePathFile.extension() == L".scr";
+	const bool bHasSaveAsFile = !SourcePathFile.empty() && (ImageFormat == EImageFormat::Create || ImageFormat == EImageFormat::SCR);
+	const bool bSaveSCR = bHasSaveAsFile && (ImageFormat == EImageFormat::SCR || SourcePathFile.extension() == L".scr");
 	const bool bSourceMode = OptionsFlags[0] & FCanvasOptionsFlags::Source;
 	const bool bSource = !bSaveSCR && (bHasSaveAsFile
 		? bSourceDirty && (!bIPMDirty || bSourceMode)
@@ -3641,6 +3681,7 @@ void SCanvas::Imput_PreviousFrame()
 	case EImageFormat::Create:
 	case EImageFormat::JSON:
 	case EImageFormat::PNG:
+	case EImageFormat::SCR:
 	default:
 		return;
 	case EImageFormat::GIF:
@@ -3694,6 +3735,7 @@ void SCanvas::Imput_Play()
 	case EImageFormat::Create:
 	case EImageFormat::JSON:
 	case EImageFormat::PNG:
+	case EImageFormat::SCR:
 	default:
 		bPlay = false;
 		return;
@@ -3731,6 +3773,7 @@ void SCanvas::Imput_NextFrame()
 	case EImageFormat::Create:
 	case EImageFormat::JSON:
 	case EImageFormat::PNG:
+	case EImageFormat::SCR:
 	default:
 		return;
 	case EImageFormat::GIF:
@@ -4931,6 +4974,39 @@ bool SCanvas::BuildSourceZXDiff(int32_t Frame, FSourceZXDiff& Output) const
 	CountDifferences(Result.Mask, false);
 	Output = std::move(Result);
 	return true;
+}
+
+bool SCanvas::ReadSCR(const std::filesystem::path& FilePath, std::vector<uint8_t>& ScreenData)
+{
+	// Reject anything other than a complete 6912-byte screen dump.
+	std::error_code Error;
+	if (std::filesystem::file_size(FilePath, Error) != CodeGenerator::ZX_SCREEN_SIZE || Error ||
+		IO::LoadBinaryData(ScreenData, FilePath) || ScreenData.size() != CodeGenerator::ZX_SCREEN_SIZE)
+	{
+		LOG_ERROR("[ReadSCR] Failed to read a 6912-byte screen from '{}'.", FilePath.string());
+		return false;
+	}
+	return true;
+}
+
+void SCanvas::ApplySCR(const std::vector<uint8_t>& ScreenData)
+{
+	// Restore linear bitmap rows and copy attributes unchanged from ZX screen memory.
+	Width = 256;
+	Height = 192;
+	ZXColorView->InkData.resize(CodeGenerator::ZX_PIXEL_SIZE);
+	for (int32_t Index = 0; Index < CodeGenerator::ZX_PIXEL_SIZE; ++Index)
+	{
+		ZXColorView->InkData[Index] = ScreenData[GetZXScreenPixelOffset(Index)];
+	}
+	ZXColorView->AttributeData.assign(ScreenData.begin() + CodeGenerator::ZX_PIXEL_SIZE, ScreenData.end());
+
+	// SCR has no separate mask, so every imported pixel is opaque.
+	ZXColorView->MaskData.assign(CodeGenerator::ZX_PIXEL_SIZE, 0xFF);
+	ConvertZXDataToIndexed(Width, Height, ZXColorView->InkData, ZXColorView->AttributeData,
+		ZXColorView->MaskData, ZXColorView->IndexedData);
+	// Source uses palette index zero for transparency, but black in SCR is opaque.
+	std::replace(ZXColorView->IndexedData.begin(), ZXColorView->IndexedData.end(), EZXColor::Transparent, EZXColor::Black_);
 }
 
 bool SCanvas::CanExportSCR() const

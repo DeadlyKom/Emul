@@ -308,6 +308,10 @@ EImageFormat FAppSprite::SupportImageFormat(const std::filesystem::path& FilePat
 	{
 		return EImageFormat::Aseprite;
 	}
+	else if (_wcsicmp(FilePath.extension().c_str(), L".scr") == 0)
+	{
+		return EImageFormat::SCR;
+	}
 	else
 	{
 		return EImageFormat::None;
@@ -342,6 +346,17 @@ bool FAppSprite::Import_Image(
 			std::wstring Filename = FilePath.filename().wstring();
 			std::shared_ptr<SCanvas> NewCanvas = std::make_shared<SCanvas>(NAME_DOS_12, Filename, FilePath);
 			Viewer->AddWindow(EName::Canvas, NewCanvas, Data, { FilePath, ImageFormat });
+		}
+		else if (ImageFormat == EImageFormat::SCR)
+		{
+			// Check the complete screen before allocating a canvas.
+			std::vector<uint8_t> ScreenData;
+			if (!SCanvas::ReadSCR(FilePath, ScreenData))
+			{
+				return false;
+			}
+			std::shared_ptr<SCanvas> NewCanvas = std::make_shared<SCanvas>(NAME_DOS_12, FilePath.filename().wstring(), FilePath);
+			Viewer->AddWindow(EName::Canvas, NewCanvas, Data, { ImageFormat, std::move(ScreenData) });
 		}
 		else if (ImageFormat == EImageFormat::Aseprite)
 		{
@@ -1962,6 +1977,7 @@ bool FAppSprite::OpenFile(const std::filesystem::path& FilePath)
 	{
 	case EImageFormat::PNG:			return Import_Image(Viewer, FilePath, EImageFormat::PNG);
 	case EImageFormat::Aseprite:	return Import_Image(Viewer, FilePath, EImageFormat::Aseprite);
+	case EImageFormat::SCR:			return Import_Image(Viewer, FilePath, EImageFormat::SCR);
 	}
 
 	LOG_ERROR("[{}]\t Format not supported.", (__FUNCTION__));
