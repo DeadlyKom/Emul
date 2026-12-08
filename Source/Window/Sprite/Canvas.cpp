@@ -2486,7 +2486,7 @@ void SCanvas::Input_HotKeys()
 	{
 		if (FloatingPaste)
 		{
-			FinishFloatingPaste(false);
+			FinishFloatingPaste(true);
 		}
 		else if (bHasMarquee)
 		{
@@ -2507,10 +2507,23 @@ void SCanvas::Input_HotKeys()
 		return;
 	}
 
-	// Handle the floating fragment before dispatching canvas shortcuts.
 	if (FloatingPaste)
 	{
-		if (ImGui::Shortcut(ImGuiKey_Enter, ImGuiInputFlags_RouteFocused))
+		if (ImGui::Shortcut(ImGuiKey_B, ImGuiInputFlags_RouteFocused))
+		{
+			Imput_SetToolMode_Pencil();
+		}
+		else if (IsIPMMode() && ImGui::Shortcut(ImGuiKey_V, ImGuiInputFlags_RouteFocused))
+		{
+			Imput_SetToolMode_Invert();
+		}
+
+		// Place the fragment before editing it with Pencil or Invert, keeping its rectangle selected.
+		if (IsEqualToolMode(EToolMode::Pencil) || (IsIPMMode() && IsEqualToolMode(EToolMode::Invert)))
+		{
+			FinishFloatingPaste(true, true);
+		}
+		else if (ImGui::Shortcut(ImGuiKey_Enter, ImGuiInputFlags_RouteFocused))
 		{
 			FinishFloatingPaste(true);
 		}
@@ -2531,10 +2544,16 @@ void SCanvas::Input_HotKeys()
 			// Remove only the uncommitted fragment and restore the canvas underneath.
 			FinishFloatingPaste(false);
 		}
-		return;
-	}
 
-	Shortcut::Handler(Hotkeys);
+		if (FloatingPaste)
+		{
+			return;
+		}
+	}
+	else
+	{
+		Shortcut::Handler(Hotkeys);
+	}
 
 	// Restore Pencil after a temporary eyedropper, even when the pointer leaves the canvas.
 	if (IsEqualToolMode(EToolMode::Eyedropper) && IsEqualToolMode(EToolMode::Pencil, 1) && !ImGui::GetIO().KeyAlt)
@@ -3219,7 +3238,7 @@ void SCanvas::UpdateFloatingPastePreview()
 	}
 }
 
-void SCanvas::FinishFloatingPaste(bool bApply)
+void SCanvas::FinishFloatingPaste(bool bApply, bool bKeepMarquee)
 {
 	// Commit the preview as a single reversible edit.
 	if (bApply)
@@ -3235,9 +3254,12 @@ void SCanvas::FinishFloatingPaste(bool bApply)
 		}
 	}
 
-	// Remove the floating outline and restore the normal view of the working canvas.
+	// Restore the working canvas and remove the rectangle when requested.
 	FloatingPaste.reset();
-	Reset_RectangleMarquee();
+	if (!bKeepMarquee)
+	{
+		Reset_RectangleMarquee();
+	}
 	RebuildCanvasFromAseprite(SelectedSpritesFrame);
 }
 

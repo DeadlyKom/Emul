@@ -102,7 +102,7 @@ private:
 	void HandleFloatingPaste();
 	void UpdateFloatingPastePreview();
 	void DrawZXCanvasImage(const std::vector<uint8_t>& InkData, const std::vector<uint8_t>& AttributeData, const std::vector<uint8_t>& MaskData);
-	void FinishFloatingPaste(bool bApply);
+	void FinishFloatingPaste(bool bApply, bool bKeepMarquee = false);
 	void Imput_Cut() { CopySelectionToClipboard(true); }
 	void CopySelectionToClipboard(bool bCut);
 	void CommitZXCanvasEdit(const std::shared_ptr<FSourceZXApplyAction>& Action);
