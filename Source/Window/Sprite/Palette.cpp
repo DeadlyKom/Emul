@@ -327,6 +327,8 @@ void SPalette::Display_Colors()
 		}
 
 		const bool bAttributeOnly = Flags == FCanvasOptionsFlags::Attribute;
+		const std::shared_ptr<SCanvas> Canvas = SCanvas::GetActiveCanvas();
+		const bool bPaintBucket = Canvas && Canvas->GetToolMode() == EToolMode::PaintBucket;
 
 		const float PairPreviewSize = 32.0f;
 		const float ColorSize = 16.0f;
@@ -357,9 +359,9 @@ void SPalette::Display_Colors()
 				ImGui::SetCursorPos(RowPosition + ImVec2(PaletteBox + (ColorIndex % 8) * (ColorSize + ColorSpacing),
 					(ColorIndex / 8) * (ColorSize + ColorSpacing)));
 				ImGui::PushID(ColorIndex);
-				// Mark both selected components within this row's palette.
+				// Mark the brush colors used by the current tool.
 				const bool bIsSelected = ColorIndex == ButtonSubcolor[ButtonIndex][ESubcolor::Ink] ||
-					ColorIndex == ButtonSubcolor[ButtonIndex][ESubcolor::Paper];
+					(!bPaintBucket && ColorIndex == ButtonSubcolor[ButtonIndex][ESubcolor::Paper]);
 				ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, bIsSelected ? 0.0f : 3.0f);
 				uint8_t ButtonPressed = INDEX_NONE;
 				// The row selects the drawing button, while the click selects Ink or Paper.
@@ -421,9 +423,10 @@ void SPalette::Display_Colors()
 			ImGui::SetCursorPos(RowPosition + ImVec2(ColorBox, (RowHeight - PairPreviewSize) * 0.5f));
 			ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 3.0f);
 			const uint8_t Ink = ButtonSubcolor[ButtonIndex][ESubcolor::Ink];
-			const uint8_t Paper = ButtonSubcolor[ButtonIndex][ESubcolor::Paper];
+			const uint8_t Paper = bPaintBucket ? EZXColor::Transparent : ButtonSubcolor[ButtonIndex][ESubcolor::Paper];
+			const uint8_t AttributePreviewColor = bPaintBucket ? Ink : ButtonColor[ButtonIndex];
 			const bool bBright = ResolveBrushBright(Ink, Paper, false);
-			ImGui::ColorButton("InkPaper", UI::ToVec4(UI::ZXSpectrumColorRGBA[bAttributeOnly ? PreviewColor(ButtonColor[ButtonIndex], bBright) : EZXColor::Transparent]),
+			ImGui::ColorButton("InkPaper", UI::ToVec4(UI::ZXSpectrumColorRGBA[bAttributeOnly ? PreviewColor(AttributePreviewColor, bBright) : EZXColor::Transparent]),
 				ImGuiColorEditFlags_AlphaPreview | ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoDragDrop,
 				ImVec2(PairPreviewSize, PairPreviewSize));
 			ImGui::PopStyleVar();

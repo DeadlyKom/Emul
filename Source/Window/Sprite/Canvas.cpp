@@ -205,6 +205,26 @@ struct FSourceCanvasEditAction : Undo::FContinuousMarkerAction
 	}
 };
 
+struct FPaintBucketFill
+{
+	FPixelToCanvas Brush;
+	uint8_t Color;
+	std::vector<uint8_t> AttributeColorShifts;
+};
+
+static float SnapDraggedAxis(float Value, float Min, float Max, float Step, float Offset)
+{
+	// Find the nearest grid node within the allowed movement range.
+	const float First = ceilf((Min - Offset) / Step);
+	const float Last = floorf((Max - Offset) / Step);
+	if (First > Last)
+	{
+		return Value;
+	}
+	const float Nearest = floorf((Value - Offset) / Step + 0.5f);
+	return ImClamp(Nearest, First, Last) * Step + Offset;
+}
+
 struct FFloatingPaste
 {
 	std::vector<uint8_t> IndexedData;
@@ -223,6 +243,7 @@ struct FFloatingPaste
 	bool bDragging = false;
 	std::shared_ptr<FSourceZXApplyAction> Preview;
 	std::shared_ptr<FSourceCanvasEditAction> SourcePreview;
+	std::vector<FPaintBucketFill> Fills;
 
 	ImVec2 GetEditableSize() const
 	{
@@ -269,21 +290,9 @@ struct FFloatingPaste
 			return Position;
 		}
 
-		const auto SnapAxis = [](float Value, float Min, float Max, float Step, float Offset)
-		{
-			// Limit the grid index so snapping cannot move the whole fragment outside the canvas.
-			const float First = ceilf((Min - Offset) / Step);
-			const float Last = floorf((Max - Offset) / Step);
-			if (First > Last)
-			{
-				return Value;
-			}
-			const float Nearest = floorf((Value - Offset) / Step + 0.5f);
-			return ImClamp(Nearest, First, Last) * Step + Offset;
-		};
 		return ImVec2(
-			SnapAxis(Position.x, MinPosition.x, MaxPosition.x, Grid->GridSettingSize.x, Grid->GridSettingOffset.x),
-			SnapAxis(Position.y, MinPosition.y, MaxPosition.y, Grid->GridSettingSize.y, Grid->GridSettingOffset.y));
+			SnapDraggedAxis(Position.x, MinPosition.x, MaxPosition.x, Grid->GridSettingSize.x, Grid->GridSettingOffset.x),
+			SnapDraggedAxis(Position.y, MinPosition.y, MaxPosition.y, Grid->GridSettingSize.y, Grid->GridSettingOffset.y));
 	}
 };
 
@@ -1366,8 +1375,7 @@ void SCanvas::SetupHotKeys()
 		{ ImGuiMod_Ctrl | ImGuiKey_C,					ImGuiInputFlags_None,	std::bind(&ThisClass::Imput_Copy,							Self)	},	// (ctrl + C)
 		{ ImGuiMod_Ctrl | ImGuiKey_V,					ImGuiInputFlags_Repeat,	std::bind(&ThisClass::Imput_Paste,							Self)	},	// (ctrl + V)
 		{ ImGuiMod_Ctrl | ImGuiKey_X,					ImGuiInputFlags_None,	std::bind(&ThisClass::Imput_Cut,							Self)	},	// (ctrl + X)
-		{ ImGuiKey_Delete,								ImGuiInputFlags_Repeat,	std::bind(&ThisClass::Imput_Delete,							Self)	},	// (delete)
-		{ ImGuiMod_Ctrl | ImGuiKey_Z,					ImGuiInputFlags_Repeat,	std::bind(&ThisClass::Imput_Undo,							Self)	},	// (ctrl + Z)
+		{ ImGuiKey_Delete,								ImGuiInputFlags_None,	std::bind(&ThisClass::Imput_Delete,							Self)	},	// (delete)
 		{ ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_Z,	ImGuiInputFlags_Repeat,	std::bind(&ThisClass::Imput_Redo,							Self)	},	// (ctrl + shift + Z)
 
 		// global
@@ -2491,7 +2499,15 @@ void SCanvas::Input_HotKeys()
 		return;
 	}
 
-	// Route confirmation to the floating paste before the canvas shortcuts.
+	// Route undo to the active canvas even while a floating fragment is open.
+	if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_Z,
+		ImGuiInputFlags_Repeat | ImGuiInputFlags_RouteGlobal | ImGuiInputFlags_RouteUnlessBgFocused))
+	{
+		Imput_Undo();
+		return;
+	}
+
+	// Handle the floating fragment before dispatching canvas shortcuts.
 	if (FloatingPaste)
 	{
 		if (ImGui::Shortcut(ImGuiKey_Enter, ImGuiInputFlags_RouteFocused))
@@ -2502,10 +2518,29 @@ void SCanvas::Input_HotKeys()
 		{
 			Imput_SelectAll();
 		}
+		else if (ImGui::Shortcut(ImGuiKey_G, ImGuiInputFlags_RouteFocused))
+		{
+			Imput_SetToolMode_PaintBucket();
+		}
+		else if (ImGui::Shortcut(ImGuiKey_M, ImGuiInputFlags_RouteFocused))
+		{
+			Imput_SetToolMode_RectangleMarquee();
+		}
+		else if (ImGui::Shortcut(ImGuiKey_Delete, ImGuiInputFlags_RouteFocused))
+		{
+			// Remove only the uncommitted fragment and restore the canvas underneath.
+			FinishFloatingPaste(false);
+		}
 		return;
 	}
 
 	Shortcut::Handler(Hotkeys);
+
+	// Restore Pencil after a temporary eyedropper, even when the pointer leaves the canvas.
+	if (IsEqualToolMode(EToolMode::Eyedropper) && IsEqualToolMode(EToolMode::Pencil, 1) && !ImGui::GetIO().KeyAlt)
+	{
+		Imput_SetToolMode_Pencil();
+	}
 
 	ImGuiContext& Context = *ImGui::GetCurrentContext();
 	ImGuiWindow* Window = Context.HoveredWindow;
@@ -2514,17 +2549,10 @@ void SCanvas::Input_HotKeys()
 		return;
 	}
 
-	// Reserve Alt for temporary grid snapping while the rectangle selection tool is active.
-	if (!IsEqualToolMode(EToolMode::RectangleMarquee))
+	// Only Pencil switches to the temporary eyedropper.
+	if (IsEqualToolMode(EToolMode::Pencil) && ImGui::IsKeyPressed(ImGuiMod_Alt))
 	{
-		if (ImGui::IsKeyPressed(ImGuiMod_Alt) && !IsEqualToolMode(EToolMode::Eyedropper))
-		{
-			SetToolMode(EToolMode::Eyedropper, false);
-		}
-		else if (ImGui::IsKeyReleased(ImGuiMod_Alt)/* && !IsEqualToolMode(EToolMode::None, 1)*/)
-		{
-			SetToolMode(ToolMode[1], false);
-		}
+		SetToolMode(EToolMode::Eyedropper, false);
 	}
 }
 
@@ -2627,6 +2655,13 @@ void SCanvas::SetToolMode(EToolMode::Type NewToolMode, bool bForce /*= true*/, b
 		ResetInvertStroke();
 	}
 
+	// End an active drag when switching away from the rectangle tool.
+	if (PreviousToolMode == EToolMode::RectangleMarquee && ToolMode[0] != EToolMode::RectangleMarquee)
+	{
+		bRectangleMarqueeActive = false;
+		bMovingRectangleMarquee = false;
+	}
+
 	if (PreviousToolMode != ToolMode[0] && ToolMode[0] == EToolMode::None)
 	{
 		Reset_RectangleMarquee();
@@ -2655,6 +2690,11 @@ void SCanvas::ApplyToolMode()
 	if (!Window || Window->Collapsed || Window->ID != CanvasID)
 	{
 		bInvertStrokeInsideCanvas = false;
+		// Continue an active selection drag until release, even beyond the canvas edge.
+		if (bRectangleMarqueeActive && IsEqualToolMode(EToolMode::RectangleMarquee) && IsActiveCanvas())
+		{
+			Handler_RectangleMarquee(false);
+		}
 		return;
 	}
 
@@ -2667,9 +2707,10 @@ void SCanvas::ApplyToolMode()
 		break;
 	case EToolMode::RectangleMarquee:
 		ZXColorView->bCursorEnable = false;
-		Handler_RectangleMarquee();
+		Handler_RectangleMarquee(true);
 		break;
 	case EToolMode::Pencil:
+		UpdateCursorColor();
 		ZXColorView->bCursorEnable = true;
 		Handler_Pencil();
 		break;
@@ -2680,6 +2721,8 @@ void SCanvas::ApplyToolMode()
 		Handler_Eyedropper();
 		break;
 	case EToolMode::PaintBucket:
+		ZXColorView->bCursorEnable = false;
+		Handler_PaintBucket();
 		break;
 	case EToolMode::Invert:
 		ZXColorView->bCursorEnable = false;
@@ -2705,6 +2748,7 @@ void SCanvas::Imput_SelectAll()
 	ZXColorView->bVisibilityRectangleMarquee = true;
 	// Select All is complete immediately and does not start a mouse drag.
 	bRectangleMarqueeActive = false;
+	bMovingRectangleMarquee = false;
 
 	ImVec2 p1 = ImVec2();
 	ImVec2 p2 = ImVec2(ZXColorView->Image.Size.x, ZXColorView->Image.Size.y);
@@ -2974,6 +3018,19 @@ void SCanvas::HandleFloatingPaste()
 	const ImVec2 Margin = ImVec2(3.0f, 3.0f) / ZXColorView->Scale;
 	const bool bCanvasHovered = HoveredWindow && HoveredWindow->ID == CanvasID;
 	const bool bOverPaste = bCanvasHovered && ImRect(Rect.Min - Margin, Rect.Max + Margin).Contains(Mouse);
+
+	// With Paint Bucket selected, click inside the fragment to edit it in place.
+	if (IsEqualToolMode(EToolMode::PaintBucket) && !Paste.bDragging)
+	{
+		if (bCanvasHovered && Rect.Contains(Mouse) &&
+			(ImGui::IsMouseClicked(ImGuiMouseButton_Left) || ImGui::IsMouseClicked(ImGuiMouseButton_Right)))
+		{
+			UpdateFloatingPastePreview();
+			Handler_PaintBucket();
+		}
+		return;
+	}
+
 	if (bOverPaste || Paste.bDragging)
 	{
 		ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
@@ -3042,6 +3099,11 @@ void SCanvas::UpdateFloatingPastePreview()
 						Preview->IndexedData[TargetRow + X] = Color;
 					}
 				}
+			}
+			// Replay fills at the fragment's current position before displaying it.
+			for (const FPaintBucketFill& Fill : Paste.Fills)
+			{
+				ApplyPaintBucketFill(Fill, Paste.Position, Rect, Preview.get(), nullptr);
 			}
 			UI::ZXIndexColorToImage(ZXColorView->Image, Preview->IndexedData, Width, Height);
 			Paste.SourcePreview = std::move(Preview);
@@ -3141,6 +3203,11 @@ void SCanvas::UpdateFloatingPastePreview()
 					}
 				}
 			}
+		}
+		// Replay fills after compositing the moved fragment with the ZX planes.
+		for (const FPaintBucketFill& Fill : Paste.Fills)
+		{
+			ApplyPaintBucketFill(Fill, Paste.Position, ZXColorView->RectangleMarqueeRect, nullptr, Preview.get());
 		}
 		Paste.Preview = std::move(Preview);
 	}
@@ -3318,6 +3385,23 @@ void SCanvas::Imput_Delete()
 
 void SCanvas::Imput_Undo()
 {
+	// Keep canvas undo from running behind an open popup.
+	if (ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel))
+	{
+		return;
+	}
+
+	// Undo the latest floating fill without changing the canvas or closing the fragment.
+	if (FloatingPaste)
+	{
+		if (!FloatingPaste->Fills.empty())
+		{
+			FloatingPaste->Fills.pop_back();
+			FloatingPaste->ResetPreview();
+		}
+		return;
+	}
+
 	ResetInvertStroke();
 	UndoQueue.Undo();
 }
@@ -3573,13 +3657,13 @@ void SCanvas::Reset_RectangleMarquee()
 	ZXColorView->RectangleMarqueeRect = ImRect(0.0f, 0.0f, 0.0f, 0.0f);
 	ZXColorView->bVisibilityRectangleMarquee = false;
 	bRectangleMarqueeActive = false;
+	bMovingRectangleMarquee = false;
 	bOpenPopupMenu = false;
 }
 
-void SCanvas::Handler_RectangleMarquee()
+void SCanvas::Handler_RectangleMarquee(bool bHovered)
 {
 	const ImGuiIO& IO = ImGui::GetIO();
-	const bool bHovered = ImGui::IsWindowHovered();
 	auto UpdateRectangleMarquee = [this, &IO]()
 		{
 			const ImVec2& p1 = ZXColorView->RectStart;
@@ -3607,42 +3691,75 @@ void SCanvas::Handler_RectangleMarquee()
 				ZXColorView->RectangleMarqueeRect.GetHeight() > 0.0f;
 		};
 
-	const bool Shift = IO.KeyShift;
-	const bool Ctrl = IO.ConfigMacOSXBehaviors ? IO.KeySuper : IO.KeyCtrl;
-	const bool Alt = IO.ConfigMacOSXBehaviors ? IO.KeyCtrl : IO.KeyAlt;
-
-	if (IO.MouseReleased[ImGuiMouseButton_Right])
+	const bool bOverMarquee = bHovered && ZXColorView->bVisibilityRectangleMarquee && bMouseInsideMarquee;
+	if (bMovingRectangleMarquee || (bOverMarquee && !bRectangleMarqueeActive))
 	{
-		if (bMouseInsideMarquee)
-		{
-			ImGui::OpenPopup(PopupMenuName);
-		}
+		ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
+	}
+	if (bOverMarquee && IO.MouseReleased[ImGuiMouseButton_Right])
+	{
+		ImGui::OpenPopup(PopupMenuName);
 	}
 
-	if (IO.MouseClicked[ImGuiMouseButton_Left])
-	{
-		ZXColorView->RectStart = UI::ConverZXViewPositionToPixel(*ZXColorView, ImGui::GetMousePos());
-		ZXColorView->RectEnd = ZXColorView->RectStart;
-		ZXColorView->RectangleMarqueeRect = ImRect(0.0f, 0.0f, 0.0f, 0.0f);
-		ZXColorView->bVisibilityRectangleMarquee = false;
-		bRectangleMarqueeActive = true;
-	}
-	else if (!bOpenPopupMenu && bRectangleMarqueeActive && IO.MouseDown[ImGuiMouseButton_Left])
-	{
-		if (ZXColorView->bVisibilityRectangleMarquee || ImGui::IsMouseDragging(ImGuiMouseButton_Left))
-		{
-			ZXColorView->RectEnd = UI::ConverZXViewPositionToPixel(*ZXColorView, ImGui::GetMousePos());
-			UpdateRectangleMarquee();
-		}
-	}
-	else if (IO.MouseReleased[ImGuiMouseButton_Left])
+	// Stop creating or moving the selection when the mouse button is released.
+	if (!IO.MouseDown[ImGuiMouseButton_Left])
 	{
 		bRectangleMarqueeActive = false;
+		bMovingRectangleMarquee = false;
+		return;
 	}
 
-	//ImGui::Text("Min (%f, %f), Max (%f, %f)",
-	//	ZXColorView->RectangleMarqueeRect.Min.x, ZXColorView->RectangleMarqueeRect.Min.y,
-	//	ZXColorView->RectangleMarqueeRect.Max.x, ZXColorView->RectangleMarqueeRect.Max.y);
+	// Keep the frame in place while the pointer is unavailable or the context menu is open.
+	if (!ImGui::IsMousePosValid() || bOpenPopupMenu)
+	{
+		return;
+	}
+
+	const ImVec2 MousePixel = UI::ConverZXViewPositionToPixel(*ZXColorView, ImGui::GetMousePos());
+	ImRect& Marquee = ZXColorView->RectangleMarqueeRect;
+
+	// A click inside grabs the frame, while a click outside clears it and starts a new selection.
+	if (bHovered && IO.MouseClicked[ImGuiMouseButton_Left])
+	{
+		if (bOverMarquee)
+		{
+			RectangleMarqueeDragOffset = MousePixel - Marquee.Min;
+			bMovingRectangleMarquee = true;
+		}
+		else
+		{
+			Reset_RectangleMarquee();
+			ZXColorView->RectStart = ZXColorView->RectEnd = MousePixel;
+		}
+		bRectangleMarqueeActive = true;
+		return;
+	}
+
+	// Start updating the frame only once the pointer begins to drag.
+	if (!bRectangleMarqueeActive || !ImGui::IsMouseDragging(ImGuiMouseButton_Left))
+	{
+		return;
+	}
+
+	if (bMovingRectangleMarquee)
+	{
+		// Keep the grab offset and frame size while clamping the translation to the canvas.
+		const ImVec2 Size = Marquee.GetSize();
+		const ImVec2 MaxPosition = ImMax(ImVec2(), ZXColorView->Image.Size - Size);
+		ImVec2 Position = ImClamp(MousePixel - RectangleMarqueeDragOffset, ImVec2(), MaxPosition);
+		const UI::FZXViewOptions& Grid = ZXColorView->Options;
+		if (IO.KeyAlt && Grid.GridSettingSize.x > 0.0f && Grid.GridSettingSize.y > 0.0f)
+		{
+			Position.x = SnapDraggedAxis(Position.x, 0.0f, MaxPosition.x, Grid.GridSettingSize.x, Grid.GridSettingOffset.x);
+			Position.y = SnapDraggedAxis(Position.y, 0.0f, MaxPosition.y, Grid.GridSettingSize.y, Grid.GridSettingOffset.y);
+		}
+		Marquee = ImRect(Position, Position + Size);
+	}
+	else
+	{
+		ZXColorView->RectEnd = MousePixel;
+		UpdateRectangleMarquee();
+	}
 }
 
 void SCanvas::Handler_Pencil()
@@ -3678,6 +3795,287 @@ void SCanvas::Handler_Pencil()
 	const float X = FMath::Clamp((float)FMath::FloorToInt32(ZXColorView->CursorPosition.x), 0.0f, (float)Width - 1);
 	const float Y = FMath::Clamp((float)FMath::FloorToInt32(ZXColorView->CursorPosition.y), 0.0f, (float)Height - 1);
 	Set_PixelToCanvas({ X, Y }, ButtonIndex);
+}
+
+void SCanvas::Handler_PaintBucket()
+{
+	// Start a fill only on a new click on an editable frame.
+	const ImGuiIO& IO = ImGui::GetIO();
+	if ((!IO.MouseClicked[ImGuiMouseButton_Left] && !IO.MouseClicked[ImGuiMouseButton_Right]) ||
+		bRectangleMarqueeActive || FrameMode != EFrameMode::None || Width <= 0 || Height <= 0 ||
+		ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel))
+	{
+		return;
+	}
+
+	// Choose the data used to find the connected region.
+	const uint32_t Mode = OptionsFlags[0];
+	const bool bSource = Mode == FCanvasOptionsFlags::Source;
+	const bool bAttribute = Mode == FCanvasOptionsFlags::Attribute;
+	const bool bPackedBits = Mode == FCanvasOptionsFlags::Ink || Mode == FCanvasOptionsFlags::Mask;
+	const bool bMask = (Mode & FCanvasOptionsFlags::Mask) != 0;
+	const uint32_t ColorPlanes = Mode & (FCanvasOptionsFlags::Ink | FCanvasOptionsFlags::Attribute);
+	const bool bInkAndAttribute = ColorPlanes == (FCanvasOptionsFlags::Ink | FCanvasOptionsFlags::Attribute);
+	const bool bCombined = bInkAndAttribute || (bMask && ColorPlanes != 0);
+	if (!bSource && !bAttribute && !bPackedBits && !bCombined)
+	{
+		return;
+	}
+
+	// Check the storage before reading the clicked pixel or applying the ZX brush.
+	const int32_t CellsX = Width >> 3;
+	const int32_t CellsY = Height >> 3;
+	const size_t PixelSize = static_cast<size_t>(CellsX) * Height;
+	const size_t AttributeSize = static_cast<size_t>(CellsX) * CellsY;
+	const FFloatingPaste* Paste = FloatingPaste.get();
+	const auto& IndexedData = Paste && bSource ? Paste->SourcePreview->IndexedData : ZXColorView->IndexedData;
+	const auto& InkData = Paste && !bSource ? Paste->Preview->InkData : ZXColorView->InkData;
+	const auto& AttributeData = Paste && !bSource ? Paste->Preview->AttributeData : ZXColorView->AttributeData;
+	const auto& MaskData = Paste && !bSource ? Paste->Preview->MaskData : ZXColorView->MaskData;
+	if (bSource ? IndexedData.size() != static_cast<size_t>(Width) * Height :
+		(InkData.size() != PixelSize || MaskData.size() != PixelSize || AttributeData.size() != AttributeSize))
+	{
+		return;
+	}
+
+	// Restrict traversal to the canvas or the selection, independent of the current zoom.
+	const int32_t Unit = bAttribute ? 8 : 1;
+	const int32_t PixelWidth = bSource ? Width : CellsX * 8;
+	const int32_t PixelHeight = bSource ? Height : CellsY * 8;
+	ImRect FillArea(0.0f, 0.0f, float(PixelWidth), float(PixelHeight));
+	if (ZXColorView->bVisibilityRectangleMarquee)
+	{
+		FillArea.ClipWith(ZXColorView->RectangleMarqueeRect);
+	}
+
+	// Require a click on a visible pixel inside the allowed area.
+	const ImVec2 Cursor = ZXColorView->CursorPosition;
+	if (!ZXColorView->VisibleImageRect.Contains(Cursor) || !FillArea.Contains(Cursor))
+	{
+		return;
+	}
+
+	// Limit an Alt-click to the intersection with the clicked 8x8 cell.
+	if (IO.KeyAlt)
+	{
+		const ImVec2 CellTopLeft(float(FMath::FloorToInt32(Cursor.x) & ~7), float(FMath::FloorToInt32(Cursor.y) & ~7));
+		FillArea.ClipWith(ImRect(CellTopLeft, CellTopLeft + ImVec2(8.0f, 8.0f)));
+	}
+
+	// Convert the bounds to 8x8 cells in P and to pixels in the other modes.
+	const int32_t Left = static_cast<int32_t>(floorf(FillArea.Min.x / Unit));
+	const int32_t Top = static_cast<int32_t>(floorf(FillArea.Min.y / Unit));
+	const int32_t Right = static_cast<int32_t>(ceilf(FillArea.Max.x / Unit));
+	const int32_t Bottom = static_cast<int32_t>(ceilf(FillArea.Max.y / Unit));
+	const int32_t SeedX = static_cast<int32_t>(floorf(Cursor.x / Unit));
+	const int32_t SeedY = static_cast<int32_t>(floorf(Cursor.y / Unit));
+	const int32_t RowStride = bSource ? Width : CellsX;
+	const std::vector<uint8_t>& Plane = bSource ? IndexedData :
+		bAttribute ? AttributeData :
+		Mode == FCanvasOptionsFlags::Ink ? InkData : MaskData;
+
+	// A bitmap bit selects the Ink or Paper side of the attribute.
+	auto IsInkPixel = [&InkData, RowStride](int32_t X, int32_t Y)
+	{
+		const size_t Offset = static_cast<size_t>(Y) * RowStride + (X >> 3);
+		const uint8_t Bit = 1 << (7 - (X & 7));
+		return (InkData[Offset] & Bit) != 0;
+	};
+
+	// In combined modes, compare the visible color including mask transparency.
+	const bool bReadInk = bTransparentMask || (Mode & FCanvasOptionsFlags::Ink) != 0;
+	const bool bReadAttribute = bTransparentMask || (Mode & FCanvasOptionsFlags::Attribute) != 0;
+	const bool bTransparentPaper = AsepriteSprite && !AsepriteSprite->InkLayer.empty();
+	auto ReadValue = [bCombined, bPackedBits, bMask, bReadInk, bReadAttribute, bTransparentPaper,
+		RowStride, &Plane, &IsInkPixel, &MaskData, &AttributeData](int32_t X, int32_t Y) -> uint8_t
+	{
+		const size_t RowOffset = static_cast<size_t>(Y) * RowStride;
+		if (bCombined)
+		{
+			const int32_t ByteX = X >> 3;
+			const uint8_t PixelBit = 1 << (7 - (X & 7));
+			const size_t PixelOffset = RowOffset + ByteX;
+
+			// A cleared mask bit makes the pixel transparent regardless of its Ink and Paper.
+			if (bMask && (MaskData[PixelOffset] & PixelBit) == 0)
+			{
+				return EZXColor::Transparent;
+			}
+
+			// Use the canvas defaults when the corresponding plane is disabled.
+			const bool bInkPixel = bReadInk && IsInkPixel(X, Y);
+			if (!bReadAttribute)
+			{
+				return bInkPixel ? EZXColor::Black_ : EZXColor::White_;
+			}
+			if (!bInkPixel && bReadInk && bTransparentPaper)
+			{
+				return EZXColor::Transparent;
+			}
+
+			const size_t AttributeOffset = static_cast<size_t>(Y >> 3) * RowStride + ByteX;
+			const uint8_t Attribute = AttributeData[AttributeOffset];
+			const uint8_t Color = (bInkPixel ? Attribute : (Attribute >> 3)) & 0x07;
+			const uint8_t Bright = (Attribute & 0x40) >> 3;
+			return Color == EZXColor::Black ? EZXColor::Black_ : (Color | Bright);
+		}
+		if (bPackedBits)
+		{
+			return (Plane[RowOffset + (X >> 3)] >> (7 - (X & 7))) & 1;
+		}
+		return Plane[RowOffset + X];
+	};
+
+	const uint8_t SeedValue = ReadValue(SeedX, SeedY);
+	const uint8_t ButtonIndex = IO.MouseClicked[ImGuiMouseButton_Left] ? 0 : 1;
+	FPixelToCanvas Brush = GetBrushOperation(ButtonIndex);
+	const uint8_t FillColor = bSource ? ButtonColor[ButtonIndex] : Brush.Subcolor[ESubcolor::Ink];
+
+	// An opaque region in I+P keeps its bitmap and recolors the attribute side of each matching pixel.
+	const bool bRecolorSide = bInkAndAttribute && SeedValue != EZXColor::Transparent && FillColor != EZXColor::Transparent;
+
+	// Skip a source-color fill that would leave the region unchanged.
+	if (bSource && FillColor == SeedValue)
+	{
+		return;
+	}
+
+	// Fill with the selected Ink regardless of the pencil operation or selected Paper.
+	Brush.PixelOperation = EPixelOperation::Set;
+	const bool bFillAttributeWithoutInk = bReadAttribute && !bReadInk;
+	Brush.Subcolor[ESubcolor::Paper] = bFillAttributeWithoutInk ? FillColor : EZXColor::Transparent;
+
+	// Collect matching positions with a four-neighbor traversal before modifying any pixels.
+	const int32_t RegionWidth = Right - Left;
+	std::vector<uint8_t> Visited(static_cast<size_t>(RegionWidth) * (Bottom - Top));
+	std::vector<uint8_t> AttributeColorShifts;
+	auto Visit = [&](int32_t X, int32_t Y)
+	{
+		// Check the bounds before indexing the local visited map.
+		if (X < Left || X >= Right || Y < Top || Y >= Bottom)
+		{
+			return;
+		}
+		uint8_t& bVisited = Visited[static_cast<size_t>(Y - Top) * RegionWidth + (X - Left)];
+		if (bVisited)
+		{
+			return;
+		}
+		bVisited = true;
+		if (ReadValue(X, Y) == SeedValue)
+		{
+			// Keep the representative point inside the frame even for partially covered attribute cells.
+			Brush.Position.push_back(ImMax(ImVec2(float(X * Unit), float(Y * Unit)), FillArea.Min));
+			if (bRecolorSide)
+			{
+				AttributeColorShifts.push_back(IsInkPixel(X, Y) ? 0 : 3);
+			}
+		}
+	};
+	Visit(SeedX, SeedY);
+	for (size_t Index = 0; Index < Brush.Position.size(); ++Index)
+	{
+		const int32_t X = static_cast<int32_t>(Brush.Position[Index].x) / Unit;
+		const int32_t Y = static_cast<int32_t>(Brush.Position[Index].y) / Unit;
+		Visit(X - 1, Y);
+		Visit(X + 1, Y);
+		Visit(X, Y - 1);
+		Visit(X, Y + 1);
+	}
+
+	FPaintBucketFill Fill{ std::move(Brush), FillColor, std::move(AttributeColorShifts) };
+
+	// Store floating edits in fragment coordinates so they move with the preview.
+	if (FloatingPaste)
+	{
+		for (ImVec2& Position : Fill.Brush.Position)
+		{
+			Position -= FloatingPaste->Position;
+		}
+		FloatingPaste->Fills.push_back(std::move(Fill));
+		FloatingPaste->ResetPreview();
+		return;
+	}
+
+	// Apply the selected button color to the source as a single reversible edit.
+	if (bSource)
+	{
+		auto Action = std::make_shared<FSourceCanvasEditAction>();
+		Action->IndexedData = ZXColorView->IndexedData;
+		ApplyPaintBucketFill(Fill, ImVec2(), FillArea, Action.get(), nullptr);
+		CommitSourceCanvasEdit(Action);
+		return;
+	}
+
+	// Prepare the changed ZX data as one undoable edit.
+	auto Action = std::make_shared<FSourceZXApplyAction>();
+	Action->InkData = ZXColorView->InkData;
+	Action->AttributeData = ZXColorView->AttributeData;
+	Action->MaskData = ZXColorView->MaskData;
+	ApplyPaintBucketFill(Fill, ImVec2(), FillArea, nullptr, Action.get());
+	if (Action->InkData != ZXColorView->InkData || Action->AttributeData != ZXColorView->AttributeData ||
+		Action->MaskData != ZXColorView->MaskData)
+	{
+		CommitZXCanvasEdit(Action);
+	}
+}
+
+void SCanvas::ApplyPaintBucketFill(const FPaintBucketFill& Fill, const ImVec2& Offset, const ImRect& Bounds,
+	FSourceCanvasEditAction* SourceEdit, FSourceZXApplyAction* ZXEdit) const
+{
+	// Apply the attribute sides captured at each position, including after moving a floating fragment.
+	if (!Fill.AttributeColorShifts.empty())
+	{
+		const int32_t CellsX = Width >> 3;
+		const uint8_t BrightMask = 0x40;
+		for (size_t Index = 0; Index < Fill.Brush.Position.size(); ++Index)
+		{
+			const ImVec2 Position = Fill.Brush.Position[Index] + Offset;
+			if (!Bounds.Contains(Position))
+			{
+				continue;
+			}
+
+			// Keep Flash and the opposite color number when changing this side.
+			const int32_t ColorShift = Fill.AttributeColorShifts[Index];
+			const uint8_t ColorMask = 0x07 << ColorShift;
+			const uint8_t NewColor = (Fill.Color & 0x07) << ColorShift;
+			const size_t CellX = static_cast<size_t>(Position.x) >> 3;
+			const size_t CellY = static_cast<size_t>(Position.y) >> 3;
+			uint8_t& Attribute = ZXEdit->AttributeData[CellY * CellsX + CellX];
+			const uint8_t NewBright = (Fill.Color & 0x07) != 0 ? (Fill.Color & 0x08) << 3 : Attribute & BrightMask;
+			Attribute = (Attribute & ~(ColorMask | BrightMask)) | NewColor | NewBright;
+		}
+		return;
+	}
+
+	// Clip recorded positions again when the fragment has moved.
+	FPixelToCanvas Brush;
+	for (const ImVec2& LocalPosition : Fill.Brush.Position)
+	{
+		const ImVec2 Position = LocalPosition + Offset;
+		if (Bounds.Contains(Position))
+		{
+			Brush.Position.push_back(Position);
+		}
+	}
+
+	if (SourceEdit)
+	{
+		for (const ImVec2& Position : Brush.Position)
+		{
+			const size_t PixelOffset = static_cast<size_t>(Position.y) * Width + static_cast<size_t>(Position.x);
+			SourceEdit->IndexedData[PixelOffset] = Fill.Color;
+		}
+		return;
+	}
+
+	// Apply the brush when filling transparency or a mode with a single editable side.
+	Brush.Canvas = Fill.Brush.Canvas;
+	Brush.PixelOperation = Fill.Brush.PixelOperation;
+	std::copy(std::begin(Fill.Brush.Subcolor), std::end(Fill.Brush.Subcolor), std::begin(Brush.Subcolor));
+	Brush.Color.resize(Brush.Position.size(), Fill.Color);
+	SwapZXPixels(Brush, ZXEdit->InkData, ZXEdit->AttributeData, ZXEdit->MaskData);
 }
 
 void SCanvas::Handler_Invert()
@@ -3837,7 +4235,6 @@ void SCanvas::Handler_Eyedropper()
 		}
 		SendEvent(Event);
 		
-		UpdateCursorColor(true);
 	}
 	else
 	{
@@ -3897,7 +4294,6 @@ void SCanvas::Handler_Eyedropper()
 		}
 		SendEvent(Event); 
 		
-		UpdateCursorColor();
 	}
 }
 
@@ -4541,21 +4937,11 @@ FPixelToCanvas SCanvas::GetBrushOperation(uint8_t ButtonIndex) const
 	return Pixel;
 }
 
-void SCanvas::UpdateCursorColor(bool bButton /*= false*/)
+void SCanvas::UpdateCursorColor()
 {
-	if (bButton)
-	{
-		ZXColorView->CursorColor = UI::ToVec4(UI::ZXSpectrumColorRGBA[ButtonColor[0]]);
-	}
-	else
-	{
-		const bool bBright = Subcolor[ESubcolor::Bright] == EZXColor::True;
-		const bool bFlash = Subcolor[ESubcolor::Flash] == EZXColor::True;
-		const uint8_t InkColor = Subcolor[ESubcolor::Ink] == EZXColor::Transparent ? EZXColor::Transparent : Subcolor[ESubcolor::Ink] | (bBright << 3);
-		const uint8_t PaperColor = Subcolor[ESubcolor::Paper] == EZXColor::Transparent ? EZXColor::Transparent : Subcolor[ESubcolor::Paper] | (bBright << 3);
-
-		ZXColorView->CursorColor = UI::ToVec4(UI::ZXSpectrumColorRGBA[InkColor]);
-	}
+	// Follow the primary Ink in ZX mode and the primary palette color in Source.
+	const uint8_t ColorIndex = IsIPMMode() ? ButtonSubcolor[0][ESubcolor::Ink] : ButtonColor[0];
+	ZXColorView->CursorColor = UI::ToVec4(UI::ZXSpectrumColorRGBA[ColorIndex]);
 }
 
 void SCanvas::InvertZXDataInRect(

@@ -20,6 +20,7 @@ struct FInvertStrokeAction;
 struct FFloatingPaste;
 struct FSourceZXApplyAction;
 struct FSourceCanvasEditAction;
+struct FPaintBucketFill;
 
 namespace FCanvasOptionsFlags
 {
@@ -65,6 +66,7 @@ public:
 	static std::shared_ptr<SCanvas> GetActiveCanvas();
 	const FImage* GetPreviewImage() const;
 	bool IsIPMMode() const { return !(OptionsFlags[0] & FCanvasOptionsFlags::Source); }
+	EToolMode::Type GetToolMode() const { return ToolMode[0]; }
 	int32_t GetSelectedFrameIndex() const { return SelectedSpritesFrame; }
 	CodeGenerator::FResult BuildCodeGenerationResult(const CodeGenerator::FOptions& Options, const std::string& LabelName, const CodeGenerator::FProgressInfo* Progress = nullptr);
 
@@ -117,8 +119,11 @@ private:
 	void Imput_NextFrame();
 
 	void Reset_RectangleMarquee();
-	void Handler_RectangleMarquee();
+	void Handler_RectangleMarquee(bool bHovered);
 	void Handler_Pencil();
+	void Handler_PaintBucket();
+	void ApplyPaintBucketFill(const FPaintBucketFill& Fill, const ImVec2& Offset, const ImRect& Bounds,
+		FSourceCanvasEditAction* SourceEdit, FSourceZXApplyAction* ZXEdit) const;
 	void Handler_Invert();
 	void InvertStrokeCell(int32_t CellX, int32_t CellY);
 	void ResetInvertStroke();
@@ -179,7 +184,7 @@ private:
 	void Set_PixelToCanvas(const ImVec2& Position, uint8_t ButtonIndex);
 	FPixelToCanvas GetBrushOperation(uint8_t ButtonIndex) const;
 
-	void UpdateCursorColor(bool bButton = false);
+	void UpdateCursorColor();
 
 	void ChangeFrameMode(EFrameMode::Type NewFrameMode);
 
@@ -221,6 +226,8 @@ private:
 	bool bAttributeClash;
 	bool bLastAttributeClashPhase;
 	bool bRectangleMarqueeActive;
+	bool bMovingRectangleMarquee = false;
+	ImVec2 RectangleMarqueeDragOffset;
 	bool bNeedConvertCanvasToZX;
 	bool bNeedConvertZXToCanvas;
 	bool bOpenPopupMenu;
