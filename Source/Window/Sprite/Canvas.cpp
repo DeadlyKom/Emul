@@ -5300,6 +5300,8 @@ void SCanvas::Set_PixelToCanvas(const ImVec2& Position, uint8_t ButtonIndex)
 
 	// Create the operation using the selected mouse button color.
 	FPixelToCanvas Pixel = GetBrushOperation(ButtonIndex);
+	// Pencil edits the mask only in the standalone mask mode.
+	Pixel.bWriteMask = Pixel.Canvas == FCanvasOptionsFlags::Mask;
 	Pixel.Position.push_back(DrawPosition);
 	Pixel.Color.push_back(ColorIndex);
 
@@ -5836,9 +5838,10 @@ void SCanvas::SwapZXPixels(FPixelToCanvas& Param, std::vector<uint8_t>& InkData,
 			Pixels ^= Diff;
 			PixelsByte ^= Diff;
 		}
-		// Standalone mask operations also exchange the bit when the selected Ink is transparent.
-		if (Flags == FCanvasOptionsFlags::Mask ||
-			((Flags & FCanvasOptionsFlags::Mask) && Subcolor[ESubcolor::Ink] != EZXColor::Transparent))
+		// Exchange the mask bit only for operations allowed to edit it.
+		const bool bWriteMask = Param.bWriteMask && (Flags == FCanvasOptionsFlags::Mask ||
+			((Flags & FCanvasOptionsFlags::Mask) && Subcolor[ESubcolor::Ink] != EZXColor::Transparent));
+		if (bWriteMask)
 		{
 			uint8_t& MaskByte = reinterpret_cast<uint8_t*>(&Color)[2];
 			uint8_t Diff = (Mask ^ MaskByte) & PixelBit;
@@ -5874,7 +5877,7 @@ void SCanvas::SwapZXPixels(FPixelToCanvas& Param, std::vector<uint8_t>& InkData,
 				}
 			}
 			// Apply the resolved bit operation without using palette colors in standalone mask mode.
-			if (Flags == FCanvasOptionsFlags::Mask)
+			if (bWriteMask && Flags == FCanvasOptionsFlags::Mask)
 			{
 				switch (Param.PixelOperation)
 				{
@@ -5890,7 +5893,7 @@ void SCanvas::SwapZXPixels(FPixelToCanvas& Param, std::vector<uint8_t>& InkData,
 				}
 			}
 			// Preserve the existing color-driven mask behavior in combined modes.
-			else if ((Flags & FCanvasOptionsFlags::Mask) && Subcolor[ESubcolor::Ink] != EZXColor::Transparent)
+			else if (bWriteMask)
 			{
 				const uint8_t PixelBit = 1 << (7 - dx);
 				const bool bOperation = _Color != EZXColor::Transparent;

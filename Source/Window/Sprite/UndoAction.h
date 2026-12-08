@@ -9,4 +9,5 @@ struct FPixelToCanvas
 	uint32_t Canvas;
 	uint8_t Subcolor[ESubcolor::MAX] = {};
 	EPixelOperation::Type PixelOperation = EPixelOperation::Set;
+	bool bWriteMask = true;
 };
