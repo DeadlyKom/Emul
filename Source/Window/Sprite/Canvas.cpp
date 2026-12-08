@@ -212,6 +212,8 @@ struct FPaintBucketFill
 	std::vector<uint8_t> AttributeColorShifts;
 };
 
+static constexpr int32_t MaxEraserSize = 32;
+
 static float SnapDraggedAxis(float Value, float Min, float Max, float Step, float Offset)
 {
 	// Find the nearest grid node within the allowed movement range.
@@ -1550,6 +1552,19 @@ void SCanvas::Render()
 
 		Input_HotKeys();
 		Input_Mouse();
+		// Stop the stroke on release and break interpolation outside the canvas.
+		if (bErasingMask)
+		{
+			const ImGuiWindow* Hovered = ImGui::GetCurrentContext()->HoveredWindow;
+			if (!ImGui::IsMouseDown(ImGuiMouseButton_Left) || !IsActiveCanvas() || !IsIPMMode())
+			{
+				ResetEraserStroke();
+			}
+			else if (!Hovered || Hovered->ID != CanvasID)
+			{
+				LastEraserPixel = ImVec2(-1.0f, -1.0f);
+			}
+		}
 		if (FloatingPaste)
 		{
 			HandleFloatingPaste();
@@ -1594,6 +1609,57 @@ void SCanvas::Render()
 				bInvertPaper = !bInvertPaper;
 			}
 			ImGui::PopID();
+		}
+		else if (!bSource && IsEqualToolMode(EToolMode::Eraser))
+		{
+			// Fit both brush controls into the space to the left of the canvas buttons.
+			const float ComboWidth = ImMin(76.0f, StartButtons - ImGui::GetCursorPosX() - WidthDirty - Spacing * 2.0f);
+			if (ComboWidth >= WidthDirty)
+			{
+				if (UI::Button("##EraserShape", false, ImVec2(WidthDirty, WidthDirty)))
+				{
+					bRoundEraser = !bRoundEraser;
+				}
+				if (ImGui::IsItemVisible())
+				{
+					const ImVec2 Center = (ImGui::GetItemRectMin() + ImGui::GetItemRectMax()) * 0.5f;
+					const ImU32 ShapeColor = IM_COL32(168, 130, 0, 255);
+					const float Radius = 5.0f;
+					ImDrawList* DrawList = ImGui::GetWindowDrawList();
+					if (bRoundEraser)
+					{
+						DrawList->AddCircleFilled(Center, Radius, ShapeColor);
+					}
+					else
+					{
+						const ImVec2 HalfSize(Radius, Radius);
+						DrawList->AddRectFilled(Center - HalfSize, Center + HalfSize, ShapeColor);
+					}
+				}
+				ImGui::SameLine();
+				const float PaddingY = ImMax(0.0f, (WidthDirty - ImGui::GetFontSize()) * 0.5f);
+				ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(ImGui::GetStyle().FramePadding.x, PaddingY));
+				ImGui::SetNextItemWidth(ComboWidth);
+				const std::string SizePreview = std::to_string(EraserSize);
+				if (ImGui::BeginCombo("##EraserSize", SizePreview.c_str()))
+				{
+					for (int32_t Size = 1; Size <= MaxEraserSize; ++Size)
+					{
+						const bool bSelected = Size == EraserSize;
+						const std::string SizeLabel = std::to_string(Size);
+						if (ImGui::Selectable(SizeLabel.c_str(), bSelected))
+						{
+							EraserSize = Size;
+						}
+						if (bSelected)
+						{
+							ImGui::SetItemDefaultFocus();
+						}
+					}
+					ImGui::EndCombo();
+				}
+				ImGui::PopStyleVar();
+			}
 		}
 
 		ImGui::SameLine(StartButtons);
@@ -1734,6 +1800,7 @@ void SCanvas::Render()
 		// Keep the full outline visible until the floating paste is confirmed or cancelled.
 		const ImRect FloatingOutline = FloatingPaste ? FloatingPaste->GetRect() : ImRect();
 		UI::Draw_ZXColorView(ZXColorView, FloatingPaste ? &FloatingOutline : nullptr);
+		Draw_EraserOutline();
 		// Check that only the active canvas reports its zoom after fitting and drawing.
 		if (IsActiveCanvas())
 		{
@@ -2517,6 +2584,10 @@ void SCanvas::Input_HotKeys()
 		{
 			Imput_SetToolMode_Invert();
 		}
+		else if (IsIPMMode() && ImGui::Shortcut(ImGuiKey_E, ImGuiInputFlags_RouteFocused))
+		{
+			Imput_SetToolMode_Eraser();
+		}
 
 		// Place the fragment before editing it with Pencil or Invert, keeping its rectangle selected.
 		if (IsEqualToolMode(EToolMode::Pencil) || (IsIPMMode() && IsEqualToolMode(EToolMode::Invert)))
@@ -2582,7 +2653,8 @@ void SCanvas::Input_Mouse()
 	ImGuiContext& Context = *ImGui::GetCurrentContext();
 	const float MouseWheel = ImGui::TestKeyOwner(ImGuiKey_MouseWheelY, ImGuiKeyOwner_NoOwner) ? Context.IO.MouseWheel : 0.0f;
 
-	ImGuiWindow* Window = Context.WheelingWindow ? Context.WheelingWindow : Context.HoveredWindow;
+	const bool bResizeEraser = Context.IO.KeyCtrl && IsActiveCanvas() && IsIPMMode() && IsEqualToolMode(EToolMode::Eraser);
+	ImGuiWindow* Window = !bResizeEraser && Context.WheelingWindow ? Context.WheelingWindow : Context.HoveredWindow;
 	if (!Window || Window->Collapsed || Window->ID != CanvasID)
 	{
 		return;
@@ -2601,6 +2673,14 @@ void SCanvas::Input_Mouse()
 
 	if (MouseWheel != 0.0f && !Context.IO.FontAllowUserScaling)
 	{
+		// Resize the eraser with Ctrl and keep plain wheel input for zoom.
+		if (bResizeEraser && ZXColorView->VisibleImageRect.Contains(ZXColorView->CursorPosition))
+		{
+			const int32_t Steps = static_cast<int32_t>(MouseWheel > 0.0f ? ceilf(MouseWheel) : floorf(MouseWheel));
+			EraserSize = ImClamp(EraserSize + Steps, 1, MaxEraserSize);
+			return;
+		}
+
 		UI::Set_ZXViewScale(ZXColorView, MouseWheel);
 
 		FEvent_Canvas Event;
@@ -2650,6 +2730,11 @@ void SCanvas::Imput_SetToolMode_Invert()
 void SCanvas::SetToolMode(EToolMode::Type NewToolMode, bool bForce /*= true*/, bool bEvent /*= false*/)
 {
 	const EToolMode::Type PreviousToolMode = ToolMode[0];
+	// Close the current mask stroke when another tool takes over.
+	if (PreviousToolMode == EToolMode::Eraser && NewToolMode != EToolMode::Eraser)
+	{
+		ResetEraserStroke();
+	}
 
 	if (ToolMode[0] != NewToolMode)
 	{
@@ -2734,6 +2819,8 @@ void SCanvas::ApplyToolMode()
 		Handler_Pencil();
 		break;
 	case EToolMode::Eraser:
+		ZXColorView->bCursorEnable = false;
+		Handler_Eraser();
 		break;
 	case EToolMode::Eyedropper:
 		ZXColorView->bCursorEnable = false;
@@ -3029,6 +3116,12 @@ void SCanvas::HandleFloatingPaste()
 {
 	auto& Paste = *FloatingPaste;
 	ZXColorView->bCursorEnable = false;
+	// Edit the floating mask without committing the paste or starting a move.
+	if (IsEqualToolMode(EToolMode::Eraser) && IsIPMMode() && !Paste.bDragging)
+	{
+		Handler_Eraser();
+		return;
+	}
 	const ImVec2 Mouse = UI::GetMouse(ZXColorView);
 	const ImGuiWindow* HoveredWindow = ImGui::GetCurrentContext()->HoveredWindow;
 	const ImRect Rect = Paste.GetRect();
@@ -3223,7 +3316,7 @@ void SCanvas::UpdateFloatingPastePreview()
 				}
 			}
 		}
-		// Replay fills after compositing the moved fragment with the ZX planes.
+		// Replay edits after compositing the moved fragment with the ZX planes.
 		for (const FPaintBucketFill& Fill : Paste.Fills)
 		{
 			ApplyPaintBucketFill(Fill, Paste.Position, ZXColorView->RectangleMarqueeRect, nullptr, Preview.get());
@@ -3240,6 +3333,7 @@ void SCanvas::UpdateFloatingPastePreview()
 
 void SCanvas::FinishFloatingPaste(bool bApply, bool bKeepMarquee)
 {
+	ResetEraserStroke();
 	// Commit the preview as a single reversible edit.
 	if (bApply)
 	{
@@ -3412,8 +3506,9 @@ void SCanvas::Imput_Undo()
 	{
 		return;
 	}
+	ResetEraserStroke();
 
-	// Undo the latest floating fill without changing the canvas or closing the fragment.
+	// Undo the latest floating edit without changing the canvas or closing the fragment.
 	if (FloatingPaste)
 	{
 		if (!FloatingPaste->Fills.empty())
@@ -3430,6 +3525,7 @@ void SCanvas::Imput_Undo()
 
 void SCanvas::Imput_Redo()
 {
+	ResetEraserStroke();
 	ResetInvertStroke();
 	UndoQueue.Redo();
 }
@@ -3817,6 +3913,214 @@ void SCanvas::Handler_Pencil()
 	const float X = FMath::Clamp((float)FMath::FloorToInt32(ZXColorView->CursorPosition.x), 0.0f, (float)Width - 1);
 	const float Y = FMath::Clamp((float)FMath::FloorToInt32(ZXColorView->CursorPosition.y), 0.0f, (float)Height - 1);
 	Set_PixelToCanvas({ X, Y }, ButtonIndex);
+}
+
+ImRect SCanvas::GetEraserRect(const ImVec2& Pixel) const
+{
+	// Center the brush on the hovered pixel and limit it to editable mask pixels.
+	const float HalfSize = static_cast<float>((EraserSize - 1) / 2);
+	const ImVec2 Min = Pixel - ImVec2(HalfSize, HalfSize);
+	const float Size = static_cast<float>(EraserSize);
+	ImRect Rect(Min, Min + ImVec2(Size, Size));
+	Rect.ClipWith(ImRect(ImVec2(), ImVec2(float(Width & ~7), float(Height & ~7))));
+	if (FloatingPaste)
+	{
+		Rect.ClipWith(FloatingPaste->GetClippedRect());
+	}
+	else if (ZXColorView->bVisibilityRectangleMarquee)
+	{
+		Rect.ClipWith(ZXColorView->RectangleMarqueeRect);
+	}
+	return Rect;
+}
+
+bool SCanvas::IsEraserPixel(const ImVec2& BrushPixel, const ImVec2& Pixel) const
+{
+	// Use a pixel-centered circle, including the half-pixel offset for even sizes.
+	const float CenterOffset = EraserSize % 2 == 0 ? 0.5f : 0.0f;
+	const ImVec2 Offset = Pixel - BrushPixel - ImVec2(CenterOffset, CenterOffset);
+	const float Radius = (static_cast<float>(EraserSize) - 0.5f) * 0.5f;
+	return !bRoundEraser || ImLengthSqr(Offset) <= Radius * Radius;
+}
+
+void SCanvas::Draw_EraserOutline()
+{
+	if (!IsEqualToolMode(EToolMode::Eraser) || !IsIPMMode() || FrameMode != EFrameMode::None ||
+		!ImGui::IsWindowHovered() || (FloatingPaste && FloatingPaste->bDragging))
+	{
+		return;
+	}
+
+	// Use the same mask area as the tool, then map it through the displayed image UVs.
+	const ImVec2 Mouse = UI::GetMouse(ZXColorView);
+	const ImRect& VisibleRect = ZXColorView->VisibleImageRect;
+	if (!VisibleRect.Contains(Mouse))
+	{
+		return;
+	}
+	const ImVec2 BrushPixel = ImFloor(Mouse);
+	const ImRect Rect = GetEraserRect(BrushPixel);
+	if (Rect.GetWidth() <= 0.0f || Rect.GetHeight() <= 0.0f)
+	{
+		return;
+	}
+
+	const ImVec2 UVToScreen = ZXColorView->ViewSize / ZXColorView->ViewSizeUV;
+	const ImVec2 Scale = UVToScreen / ZXColorView->Image.Size;
+	const ImVec2 Origin = ZXColorView->ViewTopLeftPixel - ZXColorView->UV.Min * UVToScreen;
+	ImDrawList* DrawList = ImGui::GetWindowDrawList();
+	DrawList->PushClipRect(Origin + VisibleRect.Min * Scale, Origin + VisibleRect.Max * Scale, true);
+	if (bRoundEraser)
+	{
+		// Draw only the edges that border pixels outside the clipped brush footprint.
+		const auto DrawEdges = [&](ImU32 Color, float Thickness)
+		{
+			const auto DrawEdge = [&](const ImVec2& Neighbor, const ImVec2& A, const ImVec2& B)
+			{
+				if (!Rect.Contains(Neighbor) || !IsEraserPixel(BrushPixel, Neighbor))
+				{
+					DrawList->AddLine(Origin + A * Scale, Origin + B * Scale, Color, Thickness);
+				}
+			};
+			for (float Y = Rect.Min.y; Y < Rect.Max.y; Y += 1.0f)
+			{
+				for (float X = Rect.Min.x; X < Rect.Max.x; X += 1.0f)
+				{
+					if (IsEraserPixel(BrushPixel, ImVec2(X, Y)))
+					{
+						DrawEdge(ImVec2(X - 1.0f, Y), ImVec2(X, Y), ImVec2(X, Y + 1.0f));
+						DrawEdge(ImVec2(X + 1.0f, Y), ImVec2(X + 1.0f, Y), ImVec2(X + 1.0f, Y + 1.0f));
+						DrawEdge(ImVec2(X, Y - 1.0f), ImVec2(X, Y), ImVec2(X + 1.0f, Y));
+						DrawEdge(ImVec2(X, Y + 1.0f), ImVec2(X, Y + 1.0f), ImVec2(X + 1.0f, Y + 1.0f));
+					}
+				}
+			}
+		};
+		DrawEdges(IM_COL32_BLACK, 3.0f);
+		DrawEdges(IM_COL32_WHITE, 1.0f);
+	}
+	else
+	{
+		DrawList->AddRect(Origin + Rect.Min * Scale, Origin + Rect.Max * Scale, IM_COL32_BLACK, 0.0f, 0, 3.0f);
+		DrawList->AddRect(Origin + Rect.Min * Scale, Origin + Rect.Max * Scale, IM_COL32_WHITE);
+	}
+	DrawList->PopClipRect();
+}
+
+void SCanvas::ResetEraserStroke()
+{
+	bErasingMask = false;
+	bEraserStrokeRecorded = false;
+	LastEraserPixel = ImVec2(-1.0f, -1.0f);
+}
+
+void SCanvas::Handler_Eraser()
+{
+	// Start editing only on a press inside the image of the active ZX canvas.
+	const ImGuiWindow* Hovered = ImGui::GetCurrentContext()->HoveredWindow;
+	if (!IsActiveCanvas() || !IsIPMMode() || FrameMode != EFrameMode::None ||
+		!Hovered || Hovered->ID != CanvasID || !ImGui::IsMouseDown(ImGuiMouseButton_Left) ||
+		ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel))
+	{
+		return;
+	}
+
+	const ImVec2 Mouse = UI::GetMouse(ZXColorView);
+	if (!ZXColorView->VisibleImageRect.Contains(Mouse))
+	{
+		LastEraserPixel = ImVec2(-1.0f, -1.0f);
+		return;
+	}
+	if (ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+	{
+		ResetEraserStroke();
+		bErasingMask = true;
+	}
+	if (!bErasingMask)
+	{
+		return;
+	}
+
+	// Read opacity from the same data displayed on the canvas or floating preview.
+	if (FloatingPaste)
+	{
+		UpdateFloatingPastePreview();
+	}
+	const auto& Mask = FloatingPaste ? FloatingPaste->Preview->MaskData : ZXColorView->MaskData;
+	const int32_t RowBytes = Width >> 3;
+	if (Mask.size() != static_cast<size_t>(RowBytes) * Height)
+	{
+		return;
+	}
+
+	// Sample every pixel along the drag so fast strokes leave no gaps.
+	const ImVec2 Pixel = ImFloor(Mouse);
+	const ImVec2 Start = LastEraserPixel.x >= 0.0f ? LastEraserPixel : Pixel;
+	const ImVec2 Delta = Pixel - Start;
+	const int32_t Steps = ImMax(1, static_cast<int32_t>(ImMax(fabsf(Delta.x), fabsf(Delta.y))));
+	LastEraserPixel = Pixel;
+	FPixelToCanvas Brush;
+	Brush.Canvas = FCanvasOptionsFlags::Mask;
+	Brush.PixelOperation = EPixelOperation::Res;
+	for (int32_t Step = 0; Step <= Steps; ++Step)
+	{
+		const ImVec2 BrushPixel = ImFloor(Start + Delta * (float(Step) / Steps) + ImVec2(0.5f, 0.5f));
+		const ImRect Rect = GetEraserRect(BrushPixel);
+		for (int32_t Y = static_cast<int32_t>(Rect.Min.y); Y < static_cast<int32_t>(Rect.Max.y); ++Y)
+		{
+			for (int32_t X = static_cast<int32_t>(Rect.Min.x); X < static_cast<int32_t>(Rect.Max.x); ++X)
+			{
+				const size_t Offset = static_cast<size_t>(Y) * RowBytes + (X >> 3);
+				const uint8_t Bit = 1 << (7 - (X & 7));
+				if ((Mask[Offset] & Bit) && IsEraserPixel(BrushPixel, ImVec2(float(X), float(Y))))
+				{
+					Brush.Position.emplace_back(float(X), float(Y));
+				}
+			}
+		}
+	}
+	if (Brush.Position.empty())
+	{
+		return;
+	}
+
+	// Keep an uncommitted stroke in fragment coordinates alongside the other preview edits.
+	if (FloatingPaste)
+	{
+		for (ImVec2& Position : Brush.Position)
+		{
+			Position -= FloatingPaste->Position;
+		}
+		if (!bEraserStrokeRecorded)
+		{
+			FloatingPaste->Fills.push_back({ std::move(Brush), EZXColor::Transparent, {} });
+		}
+		else
+		{
+			auto& Positions = FloatingPaste->Fills.back().Brush.Position;
+			Positions.insert(Positions.end(), Brush.Position.begin(), Brush.Position.end());
+		}
+		FloatingPaste->ResetPreview();
+	}
+	else
+	{
+		// Commit a snapshot once and apply the rest of the stroke to the live mask.
+		Brush.Color.resize(Brush.Position.size(), EZXColor::Transparent);
+		if (!bEraserStrokeRecorded)
+		{
+			auto Action = std::make_shared<FSourceZXApplyAction>();
+			Action->InkData = ZXColorView->InkData;
+			Action->AttributeData = ZXColorView->AttributeData;
+			Action->MaskData = Mask;
+			SwapZXPixels(Brush, Action->InkData, Action->AttributeData, Action->MaskData);
+			CommitZXCanvasEdit(Action);
+		}
+		else
+		{
+			UndoSwapPixel(Brush);
+		}
+	}
+	bEraserStrokeRecorded = true;
 }
 
 void SCanvas::Handler_PaintBucket()
@@ -5153,6 +5457,7 @@ void SCanvas::RebuildCanvasFromAseprite(int32_t Frame /*= 0*/)
 
 	if (bRebuildFrame)
 	{
+		ResetEraserStroke();
 		ResetInvertStroke();
 		// Invalidate merge snapshots when another frame or layer state is loaded.
 		++ZXDataGeneration;

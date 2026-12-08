@@ -121,6 +121,11 @@ private:
 	void Reset_RectangleMarquee();
 	void Handler_RectangleMarquee(bool bHovered);
 	void Handler_Pencil();
+	void Handler_Eraser();
+	void Draw_EraserOutline();
+	ImRect GetEraserRect(const ImVec2& Pixel) const;
+	bool IsEraserPixel(const ImVec2& BrushPixel, const ImVec2& Pixel) const;
+	void ResetEraserStroke();
 	void Handler_PaintBucket();
 	void ApplyPaintBucketFill(const FPaintBucketFill& Fill, const ImVec2& Offset, const ImRect& Bounds,
 		FSourceCanvasEditAction* SourceEdit, FSourceZXApplyAction* ZXEdit) const;
@@ -228,6 +233,11 @@ private:
 	bool bRectangleMarqueeActive;
 	bool bMovingRectangleMarquee = false;
 	ImVec2 RectangleMarqueeDragOffset;
+	int32_t EraserSize = 1;
+	bool bRoundEraser = false;
+	ImVec2 LastEraserPixel = ImVec2(-1.0f, -1.0f);
+	bool bErasingMask = false;
+	bool bEraserStrokeRecorded = false;
 	bool bNeedConvertCanvasToZX;
 	bool bNeedConvertZXToCanvas;
 	bool bOpenPopupMenu;
