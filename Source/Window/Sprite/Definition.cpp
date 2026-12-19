@@ -1,16 +1,18 @@
 #include "Definition.h"
 #include "stb/stb_image.h"
+#include "stb/stb_image_write.h"
 
 namespace
 {
 	constexpr wchar_t ClipboardOriginFormatName[] = L"ZX-Sprite.CanvasOrigin.v1";
 	constexpr wchar_t ClipboardPlacementFormatName[] = L"ZX-Sprite.CanvasPlacement.v1";
 	constexpr wchar_t ClipboardZXDataFormatName[] = L"ZX-Sprite.CanvasZXData.v1";
+	constexpr wchar_t ClipboardPNGFormatName[] = L"PNG";
 
 	bool ReadClipboardPNG(FRGBAImage& OutputImage)
 	{
 		// Read the registered PNG payload while the clipboard is open.
-		const UINT Format = RegisterClipboardFormatW(L"PNG");
+		const UINT Format = RegisterClipboardFormatW(ClipboardPNGFormatName);
 		const HGLOBAL PNGData = Format ? GetClipboardData(Format) : nullptr;
 		const size_t Size = PNGData ? GlobalSize(PNGData) : 0;
 		if (Size == 0 || Size > INT_MAX)
@@ -70,19 +72,51 @@ bool Window::SetClipboardImage(HWND Owner, const FRGBAImage& Image, const FClipb
 	// Check the owner and the complete 32-bit pixel buffer before opening the clipboard.
 	if (!Owner || Image.Width <= 0 || Image.Height <= 0 ||
 		static_cast<uint64_t>(Image.Width) * Image.Height * 4 != Image.Data.size() ||
-		Image.Data.size() > MAXDWORD || (!ZXData.empty() && ZXData.size() != Image.Data.size() / 4))
+		Image.Data.size() > static_cast<size_t>(INT_MAX - Image.Height) ||
+		(!ZXData.empty() && ZXData.size() != Image.Data.size() / 4))
 	{
 		return false;
 	}
 
-	// Create a top-down DIB with explicit color and alpha masks.
+	// Encode the RGBA pixels as PNG for applications that prefer an encoded clipboard image.
+	std::vector<uint8_t> PNG;
+	const auto WritePNG = [](void* Context, void* Data, int Size)
+	{
+		auto& Output = *static_cast<std::vector<uint8_t>*>(Context);
+		const auto* Begin = static_cast<const uint8_t*>(Data);
+		Output.insert(Output.end(), Begin, Begin + Size);
+	};
+	const UINT PNGFormat = RegisterClipboardFormatW(ClipboardPNGFormatName);
+	if (!PNGFormat ||
+		!stbi_write_png_to_func(WritePNG, &PNG, Image.Width, Image.Height, 4, Image.Data.data(), Image.Width * 4))
+	{
+		return false;
+	}
+
+	HGLOBAL PNGData = GlobalAlloc(GMEM_MOVEABLE, PNG.size());
+	ON_SCOPE_EXIT
+	{
+		if (PNGData)
+		{
+			GlobalFree(PNGData);
+		}
+	};
+	void* PNGBytes = PNGData ? GlobalLock(PNGData) : nullptr;
+	if (!PNGBytes)
+	{
+		return false;
+	}
+	memcpy(PNGBytes, PNG.data(), PNG.size());
+	GlobalUnlock(PNGData);
+
+	// Use a top-down BGRA DIB without trailing color masks for clipboard compatibility.
 	BITMAPV5HEADER Header{};
 	Header.bV5Size = sizeof(Header);
 	Header.bV5Width = Image.Width;
 	Header.bV5Height = -Image.Height;
 	Header.bV5Planes = 1;
 	Header.bV5BitCount = 32;
-	Header.bV5Compression = BI_BITFIELDS;
+	Header.bV5Compression = BI_RGB;
 	Header.bV5SizeImage = static_cast<DWORD>(Image.Data.size());
 	Header.bV5RedMask = 0x00FF0000;
 	Header.bV5GreenMask = 0x0000FF00;
@@ -175,12 +209,17 @@ bool Window::SetClipboardImage(HWND Owner, const FRGBAImage& Image, const FClipb
 	{
 		CloseClipboard();
 	};
-	if (!EmptyClipboard() || !SetClipboardData(CF_DIBV5, Bitmap))
+	if (!EmptyClipboard() || !SetClipboardData(PNGFormat, PNGData))
 	{
 		return false;
 	}
+	PNGData = nullptr;
 
 	// Transfer ownership of each block after its successful publication.
+	if (!SetClipboardData(CF_DIBV5, Bitmap))
+	{
+		return false;
+	}
 	Bitmap = nullptr;
 	if (!SetClipboardData(PlacementFormat, PlacementData))
 	{
@@ -267,7 +306,8 @@ bool Window::ClipboardData(FRGBAImage& OutputRGBAImage, FClipboardImagePlacement
 				const uint64_t PixelBytes = Width > 0 ? static_cast<uint64_t>(Width) * Height * 4 : 0;
 				// Check the layout before decoding. Other bitmap layouts use the GDI path below.
 				if (Header.bV5Size == sizeof(Header) && Header.bV5Planes == 1 && Header.bV5BitCount == 32 &&
-					Header.bV5Compression == BI_BITFIELDS && Header.bV5ClrUsed == 0 && Header.bV5ProfileSize == 0 &&
+					(Header.bV5Compression == BI_RGB || Header.bV5Compression == BI_BITFIELDS) &&
+					Header.bV5ClrUsed == 0 && Header.bV5ProfileSize == 0 &&
 					Header.bV5RedMask == 0x00FF0000 && Header.bV5GreenMask == 0x0000FF00 &&
 					Header.bV5BlueMask == 0x000000FF && Header.bV5AlphaMask == 0xFF000000 &&
 					PixelBytes > 0 && PixelBytes <= INT_MAX && PixelBytes <= BufferSize - sizeof(Header))
