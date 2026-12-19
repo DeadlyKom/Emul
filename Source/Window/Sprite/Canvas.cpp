@@ -2104,6 +2104,7 @@ void SCanvas::Draw_SourceZXDiffPopup()
 		return;
 	}
 	// Draw a floating window so the canvas remains available for navigation.
+	ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
 	bool bWindowOpen = true;
 	const bool bVisible = ImGui::Begin(PopupName.c_str(), &bWindowOpen, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoDocking);
 	// Check whether the comparison window was collapsed or closed.

@@ -1090,16 +1090,8 @@ bool SSpriteList::RepairImportData(const std::filesystem::path& FilePath, const 
 		const int32_t FrameIndex = SpriteJson.value("AsepriteIndex", INDEX_NONE);
 
 		const std::filesystem::path PNGFile = ImportPath / FromUtf8(SpriteName).concat(L".png");
-		auto DataIsMissing = [&SpriteJson, &FromUtf8, &ResolvePath](const char* Field)
-			{
-				const std::filesystem::path DataFile = FromUtf8(SpriteJson.value(Field, std::string{}));
-				return DataFile.empty() || !std::filesystem::exists(ResolvePath(DataFile));
-			};
-		const bool bNeedPNG = Options.bPNG && !std::filesystem::exists(PNGFile);
-		const bool bNeedInk = Options.bInk && DataIsMissing("InkData");
-		const bool bNeedAttribute = Options.bAttribute && DataIsMissing("AttributeData");
-		const bool bNeedMask = Options.bMask && DataIsMissing("MaskData");
-		if (!bNeedPNG && !bNeedInk && !bNeedAttribute && !bNeedMask)
+		const bool bWriteZXData = Options.bInk || Options.bAttribute || Options.bMask;
+		if (!Options.bPNG && !bWriteZXData)
 		{
 			continue;
 		}
@@ -1126,13 +1118,19 @@ bool SSpriteList::RepairImportData(const std::filesystem::path& FilePath, const 
 			std::memcpy(CroppedRGBA.data() + DestinationOffset, SourceRGBA.data() + SourceOffset, static_cast<size_t>(Width) * 4);
 		}
 
-		if (bNeedPNG && !stbi_write_png(PNGFile.string().c_str(), Width, Height, 4, CroppedRGBA.data(), Width * 4))
+		std::error_code SameFileError;
+		if (Options.bPNG && std::filesystem::equivalent(PNGFile, SourcePath, SameFileError))
+		{
+			LOG_ERROR("[{}]\t Sprite PNG '{}' is also the source image.", (__FUNCTION__), PNGFile.string());
+			bAllSucceeded = false;
+		}
+		else if (Options.bPNG && !stbi_write_png(PNGFile.string().c_str(), Width, Height, 4, CroppedRGBA.data(), Width * 4))
 		{
 			LOG_ERROR("[{}]\t Failed to restore '{}'.", (__FUNCTION__), PNGFile.string());
 			bAllSucceeded = false;
 		}
 
-		if (bNeedInk || bNeedAttribute || bNeedMask)
+		if (bWriteZXData)
 		{
 			std::vector<uint8_t> IndexedData;
 			std::vector<uint8_t> InkData;
@@ -1147,7 +1145,7 @@ bool SSpriteList::RepairImportData(const std::filesystem::path& FilePath, const 
 			};
 			UI::ZXIndexColorToZXAttributeColor(IndexedData, Width, Height, InkData, AttributeData, MaskData, Settings);
 
-			// Restore saved source bytes before writing the missing sprite files.
+			// Use the original ZX planes where the source PNG has saved overrides.
 			LoadPNGSourceOverrides(
 				SourcePath, Source.Width, Source.Height, PositionX, PositionY, Width, Height,
 				InkData, AttributeData, MaskData);
@@ -1155,6 +1153,18 @@ bool SSpriteList::RepairImportData(const std::filesystem::path& FilePath, const 
 			auto SaveData = [&](const char* Field, const wchar_t* Extension, const std::vector<uint8_t>& Data)
 				{
 					const std::filesystem::path DataFile = IO::NormalizePath(std::filesystem::absolute(ImportPath / FromUtf8(SpriteName).concat(Extension)));
+					if (FAppSprite::SupportImageFormat(SourcePath) == EImageFormat::PNG)
+					{
+						std::filesystem::path SourcePlane = SourcePath;
+						SourcePlane.replace_extension(Extension);
+						std::error_code SamePlaneError;
+						if (std::filesystem::equivalent(DataFile, SourcePlane, SamePlaneError))
+						{
+							LOG_ERROR("[{}]\t Sprite data '{}' is also a source plane.", (__FUNCTION__), DataFile.string());
+							bAllSucceeded = false;
+							return;
+						}
+					}
 					const std::error_code Error = IO::SaveBinaryData(Data, DataFile, false);
 					if (Error)
 					{
@@ -1162,12 +1172,16 @@ bool SSpriteList::RepairImportData(const std::filesystem::path& FilePath, const 
 						bAllSucceeded = false;
 						return;
 					}
-					SpriteJson[Field] = ToUtf8(DataFile.wstring());
-					bJsonChanged = true;
+					const std::string SavedPath = ToUtf8(DataFile.wstring());
+					if (SpriteJson.value(Field, std::string{}) != SavedPath)
+					{
+						SpriteJson[Field] = SavedPath;
+						bJsonChanged = true;
+					}
 				};
-			if (bNeedInk) SaveData("InkData", L".ink", InkData);
-			if (bNeedAttribute) SaveData("AttributeData", L".attr", AttributeData);
-			if (bNeedMask) SaveData("MaskData", L".mask", MaskData);
+			if (Options.bInk) SaveData("InkData", L".ink", InkData);
+			if (Options.bAttribute) SaveData("AttributeData", L".attr", AttributeData);
+			if (Options.bMask) SaveData("MaskData", L".mask", MaskData);
 		}
 	}
 
@@ -1179,6 +1193,11 @@ bool SSpriteList::RepairImportData(const std::filesystem::path& FilePath, const 
 			return false;
 		}
 		OutputJson << Json.dump(4);
+		OutputJson.close();
+		if (!OutputJson)
+		{
+			return false;
+		}
 	}
 
 	return bAllSucceeded;
@@ -1186,11 +1205,12 @@ bool SSpriteList::RepairImportData(const std::filesystem::path& FilePath, const 
 
 void SSpriteList::Draw_ImportRepair()
 {
-	static const char* PopupName = "Restore missing sprite data##ImportRepair";
+	static const char* PopupName = "Regenerate sprite data##ImportRepair";
 	if (bNeedOpenImportRepairPopup)
 	{
 		bNeedOpenImportRepairPopup = false;
 		ImGui::OpenPopup(PopupName);
+		ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
 	}
 
 	if (!ImGui::BeginPopupModal(PopupName, nullptr, ImGuiWindowFlags_AlwaysAutoResize))
@@ -1199,7 +1219,8 @@ void SSpriteList::Draw_ImportRepair()
 	}
 
 	ImGui::TextUnformatted("Some exported sprite files are missing.");
-	ImGui::TextUnformatted("Restore selected files from FileImg and sprite coordinates:");
+	ImGui::TextUnformatted("Regenerate checked files from FileImg and sprite coordinates.");
+	ImGui::TextUnformatted("Existing checked files in this folder will be overwritten.");
 	ImGui::Separator();
 	ImGui::Checkbox("PNG", &ImportRepairOptions.bPNG);
 	ImGui::Checkbox("Ink", &ImportRepairOptions.bInk);
