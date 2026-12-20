@@ -18,6 +18,10 @@ public:
 	virtual void Destroy() override;
 
 private:
+	void DrawSyncButton();
+
+	bool bSyncWithCanvas = false;
+	ImVec2 SyncPanOffset = ImVec2(0.0f, 0.0f);
 	std::weak_ptr<SCanvas> CanvasSource;
 	std::shared_ptr<UI::FZXColorView> View;
 };

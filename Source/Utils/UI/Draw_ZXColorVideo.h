@@ -124,6 +124,7 @@ namespace UI
 
 		// view state
 		bool bFitToView = false;
+		bool bClampImagePosition = true;
 		ImVec2 ImagePosition = ImVec2(0.5f, 0.5f);					// the UV value at the center of the current view
 		ImVec2 PanelTopLeftPixel = ImVec2(0.0f, 0.0);				// top left of view in ImGui pixel coordinates
 		ImVec2 ViewTopLeftPixel = ImVec2(0.0f, 0.0f);				// position in ImGui pixel coordinates

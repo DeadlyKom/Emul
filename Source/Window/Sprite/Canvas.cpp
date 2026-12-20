@@ -1472,6 +1472,11 @@ const FImage* SCanvas::GetPreviewImage() const
 	return ZXColorView && ZXColorView->Image.IsValid() ? &ZXColorView->Image : nullptr;
 }
 
+ImRect SCanvas::GetVisibleImageRect() const
+{
+	return ZXColorView ? ZXColorView->VisibleImageRect : ImRect(0.0f, 0.0f, 0.0f, 0.0f);
+}
+
 void SCanvas::Render()
 {
 	SWindow::Render();

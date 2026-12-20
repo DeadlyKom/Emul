@@ -51,9 +51,12 @@ void RoundImagePosition(UI::FZXColorView& ZXColorView)
 	/* when ShowWrap mode is disabled the limits are a bit more strict. We
 	 * try to keep it so that the user cannot pan past the edge of the
 	 * texture at all.*/
-	ImVec2 AbsViewSizeUV = FMath::Abs(ZXColorView.ViewSizeUV);
-	ZXColorView.ImagePosition = ImMax(ZXColorView.ImagePosition - AbsViewSizeUV * 0.5f, ImVec2(-0.5f, -0.5f)) + AbsViewSizeUV * 0.5f;
-	ZXColorView.ImagePosition = ImMin(ZXColorView.ImagePosition + AbsViewSizeUV * 0.5f, ImVec2(1.5f, 1.5f)) - AbsViewSizeUV * 0.5f;
+	if (ZXColorView.bClampImagePosition)
+	{
+		ImVec2 AbsViewSizeUV = FMath::Abs(ZXColorView.ViewSizeUV);
+		ZXColorView.ImagePosition = ImMax(ZXColorView.ImagePosition - AbsViewSizeUV * 0.5f, ImVec2(-0.5f, -0.5f)) + AbsViewSizeUV * 0.5f;
+		ZXColorView.ImagePosition = ImMin(ZXColorView.ImagePosition + AbsViewSizeUV * 0.5f, ImVec2(1.5f, 1.5f)) - AbsViewSizeUV * 0.5f;
+	}
 
 	/* if inspector->scale is 1 then we should ensure that pixels are aligned
 	 * with texel centers to get pixel-perfect texture rendering*/
